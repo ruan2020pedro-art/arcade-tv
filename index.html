@@ -19,12 +19,34 @@
         .system-btn:active { background-color: #444; transform: translateY(4px); box-shadow: none; }
         .system-btn:active svg { opacity: 1; filter: drop-shadow(0 0 5px #fff); }
         .system-btn.disconnected { background-color: #e74c3c; border-color: #c0392b; cursor: not-allowed; }
+        .system-btn.mode-4way { border-color: #00e5ff; background-color: #16242b; box-shadow: 0 4px 0 rgba(0,0,0,0.5), 0 0 12px rgba(0, 229, 255, 0.35); }
+        .system-btn.mode-4way svg { opacity: 1; color: #00e5ff; }
         
         #btn-profile { font-size: 22px; font-family: sans-serif; border: 2px solid #00e5ff; background-color: #1a1a1a; padding-bottom: 2px; }
         #player-id { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); color: #00e5ff; font-size: 10px; text-align: center; text-shadow: 1px 1px 0 #000; pointer-events: none; transition: color 0.3s; }
         
-        #joystick-base { position: relative; width: 220px; height: 220px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.15); background: radial-gradient(circle, rgba(40,40,40,0.3) 0%, rgba(20,20,20,0.8) 100%); display: flex; justify-content: center; align-items: center; box-shadow: inset 0 0 30px rgba(0,0,0,0.8); }
+        #joystick-base { position: relative; width: 220px; height: 220px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.15); background: radial-gradient(circle, rgba(40,40,40,0.3) 0%, rgba(20,20,20,0.8) 100%); display: flex; justify-content: center; align-items: center; box-shadow: inset 0 0 30px rgba(0,0,0,0.8); transition: border-color 0.2s, box-shadow 0.2s; }
+        #joystick-base.four-way { border-color: rgba(0, 229, 255, 0.38); box-shadow: inset 0 0 30px rgba(0,0,0,0.8), 0 0 16px rgba(0, 229, 255, 0.12); }
+        .dpad-cross-guide { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
+        #joystick-base.four-way .dpad-cross-guide { opacity: 1; }
+        .dpad-axis-h, .dpad-axis-v { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 999px; background: rgba(0, 229, 255, 0.12); border: 1px solid rgba(0, 229, 255, 0.22); }
+        .dpad-axis-h { width: 176px; height: 42px; }
+        .dpad-axis-v { width: 42px; height: 176px; }
+        .dpad-arrow { position: absolute; width: 0; height: 0; border-style: solid; opacity: 0.55; }
+        .dpad-arrow.up { top: 14px; left: 50%; transform: translateX(-50%); border-width: 0 7px 9px 7px; border-color: transparent transparent #00e5ff transparent; }
+        .dpad-arrow.down { bottom: 14px; left: 50%; transform: translateX(-50%); border-width: 9px 7px 0 7px; border-color: #00e5ff transparent transparent transparent; }
+        .dpad-arrow.left { left: 14px; top: 50%; transform: translateY(-50%); border-width: 7px 9px 7px 0; border-color: transparent #00e5ff transparent transparent; }
+        .dpad-arrow.right { right: 14px; top: 50%; transform: translateY(-50%); border-width: 7px 0 7px 9px; border-color: transparent transparent transparent #00e5ff; }
         #joystick-stick { width: 70px; height: 70px; border-radius: 50%; background: #fff; box-shadow: 0 0 20px rgba(255, 255, 255, 0.6), inset -5px -5px 10px rgba(0,0,0,0.2); position: absolute; z-index: 10; pointer-events: none; will-change: transform; }
+        @media (max-height: 410px) {
+            body { padding: 14px 36px; }
+            #joystick-base { width: 184px; height: 184px; }
+            .dpad-axis-h { width: 148px; height: 36px; }
+            .dpad-axis-v { width: 36px; height: 148px; }
+            .action-zone { width: 204px; height: 204px; }
+            .action-btn { width: 68px; height: 68px; font-size: 22px; }
+            #btn-Y { left: 68px; } #btn-X { top: 68px; } #btn-B { top: 68px; } #btn-A { left: 68px; }
+        }
         
         .action-zone { position: relative; width: 240px; height: 240px; }
         .action-btn { position: absolute; width: 80px; height: 80px; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 26px; color: white; font-family: 'Press Start 2P', cursive; border: none; box-shadow: 0 5px 0 rgba(0,0,0,0.6), inset 0 5px 10px rgba(255,255,255,0.2); transition: transform 0.05s ease, box-shadow 0.05s ease, filter 0.05s; }
@@ -74,12 +96,31 @@
 
     <div class="top-controls">
         <div id="btn-profile" class="system-btn profile-btn">👽</div>
+        <div id="btn-dpad-mode" class="system-btn" title="Alternar 4 direções / Livre" aria-label="Alternar modo do direcional">
+            <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none">
+                <path d="M12 3v18M3 12h18"></path>
+                <polyline points="9 6 12 3 15 6"></polyline>
+                <polyline points="9 18 12 21 15 18"></polyline>
+                <polyline points="6 9 3 12 6 15"></polyline>
+                <polyline points="18 9 21 12 18 15"></polyline>
+            </svg>
+        </div>
         <div id="btn-menu" class="system-btn"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg></div>
         <div id="btn-pause" class="system-btn"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg></div>
         <div id="btn-disconnect" class="system-btn"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg></div>
     </div>
 
-    <div id="joystick-base"><div id="joystick-stick"></div></div>
+    <div id="joystick-base">
+        <div class="dpad-cross-guide" aria-hidden="true">
+            <div class="dpad-axis-h"></div>
+            <div class="dpad-axis-v"></div>
+            <div class="dpad-arrow up"></div>
+            <div class="dpad-arrow down"></div>
+            <div class="dpad-arrow left"></div>
+            <div class="dpad-arrow right"></div>
+        </div>
+        <div id="joystick-stick"></div>
+    </div>
     
     <div class="action-zone">
         <div class="action-btn" id="btn-Y" data-cmd="Y">Y</div><div class="action-btn" id="btn-X" data-cmd="X">X</div>
@@ -116,7 +157,7 @@
             avatarTrigger.innerText = currentEmoji; btnProfile.innerText = currentEmoji; nameInput.value = currentName;
             if (!currentName) { overlay.style.display = 'flex'; }
 
-            btnProfile.addEventListener('click', (e) => { e.preventDefault(); nameInput.value = currentName; avatarTrigger.innerText = currentEmoji; overlay.style.display = 'flex'; });
+            btnProfile.addEventListener('click', (e) => { e.preventDefault(); releaseAllActiveCmds(); hapticSoft('system'); nameInput.value = currentName; avatarTrigger.innerText = currentEmoji; overlay.style.display = 'flex'; });
             avatarTrigger.addEventListener('click', () => { emojiSelector.style.display = emojiSelector.style.display === 'flex' ? 'none' : 'flex'; });
             document.querySelectorAll('.emoji-option').forEach(el => { el.addEventListener('click', (e) => { currentEmoji = e.target.innerText; avatarTrigger.innerText = currentEmoji; emojiSelector.style.display = 'none'; }); });
 
@@ -130,6 +171,8 @@
                 
                 btnProfile.innerText = currentEmoji;
                 overlay.style.display = 'none';
+                hapticSoft('system');
+                setTimeout(updateHitboxes, 50);
                 
                 if (isConnected && !forceClosed) {
                     // NOVO: Envia para a TV o nome e o emoji juntos separados por '|'
@@ -168,18 +211,26 @@
                     }
                     
                     if (payload.startsWith(`RTC_SIG_P${playerId}_`)) {
-                        const data = JSON.parse(payload.substring(11));
+                        let data = null;
+                        try { data = JSON.parse(payload.substring(11)); } catch(e) { return; }
                         if (data.type === 'offer') {
                             if (pc) pc.close(); pc = new RTCPeerConnection(rtcConfig);
                             pc.onicecandidate = e => { if(e.candidate) sendWebRTCSignal({type: 'candidate', candidate: e.candidate}); };
+                            pc.onconnectionstatechange = () => {
+                                if (pc && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+                                    useWebRTC = false;
+                                    updateConnectionStatusBanner();
+                                }
+                            };
                             pc.ondatachannel = e => {
                                 dataChannel = e.channel;
-                                dataChannel.onopen = () => { useWebRTC = true; document.getElementById('status').innerText = "Conectado (P2P Rápido)"; document.getElementById('status').style.color = "#00e5ff"; };
-                                dataChannel.onclose = () => { useWebRTC = false; document.getElementById('status').innerText = "Conectado (Nuvem MQTT)"; document.getElementById('status').style.color = "#2ecc71"; };
+                                dataChannel.onopen = () => { useWebRTC = true; updateConnectionStatusBanner(); };
+                                dataChannel.onclose = () => { useWebRTC = false; updateConnectionStatusBanner(); };
+                                dataChannel.onerror = () => { useWebRTC = false; updateConnectionStatusBanner(); };
                                 dataChannel.onmessage = e => { if (e.data === "SYS_TV_OFFLINE") triggerFatalDisconnect(); else if (e.data.startsWith("SYS_PING_P" + playerId + "_")) sendCmd("PONG_" + e.data.split("_")[3], 0); };
                             };
-                            pc.setRemoteDescription(new RTCSessionDescription(data.offer)).then(() => pc.createAnswer()).then(answer => pc.setLocalDescription(answer).then(() => answer)).then(answer => sendWebRTCSignal({type: 'answer', answer: answer}));
-                        } else if (data.type === 'candidate' && pc) { pc.addIceCandidate(new RTCIceCandidate(data.candidate)); }
+                            pc.setRemoteDescription(new RTCSessionDescription(data.offer)).then(() => pc.createAnswer()).then(answer => pc.setLocalDescription(answer).then(() => answer)).then(answer => sendWebRTCSignal({type: 'answer', answer: answer})).catch(() => {});
+                        } else if (data.type === 'candidate' && pc) { pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {}); }
                         return;
                     }
                     if (payload.startsWith("SYS_PING_P" + playerId + "_")) sendCmd("PONG_" + payload.split("_")[3], 0);
@@ -209,62 +260,246 @@
 
             connectMQTT();
             
-            function sendCmd(cmd, qos = 0, forceMQTT = false) { const fullCmd = "P" + playerId + "_" + cmd; if (useWebRTC && dataChannel && dataChannel.readyState === 'open' && !forceMQTT) { dataChannel.send(fullCmd); } else if(client && client.isConnected() && isConnected && !forceClosed) { const message = new Paho.MQTT.Message(fullCmd); message.destinationName = topic; message.qos = qos; client.send(message); } }
-            function hapticFeedback() { if(navigator.vibrate) navigator.vibrate(15); }
-            function triggerFatalDisconnect() { isConnected = false; forceClosed = true; clearInterval(pingInterval); if (pc) pc.close(); if (client && client.isConnected()) client.disconnect(); document.getElementById('fatal-overlay').style.display = 'flex'; document.getElementById('player-id').innerText = "TV DESLIGADA"; document.getElementById('player-id').style.color = "#e74c3c"; document.getElementById('btn-disconnect').classList.add('disconnected'); }
+            function sendCmd(cmd, qos = 1, forceMQTT = false) {
+                const fullCmd = "P" + playerId + "_" + cmd;
+                if (useWebRTC && dataChannel && dataChannel.readyState === 'open' && !forceMQTT) {
+                    try {
+                        dataChannel.send(fullCmd);
+                        return;
+                    } catch (_) {
+                        useWebRTC = false;
+                        updateConnectionStatusBanner();
+                    }
+                }
+                if (client && client.isConnected() && isConnected && !forceClosed) {
+                    try {
+                        const message = new Paho.MQTT.Message(fullCmd);
+                        message.destinationName = topic;
+                        message.qos = qos;
+                        client.send(message);
+                    } catch (_) {}
+                }
+            }
 
-            document.getElementById('btn-menu').addEventListener('click', (e) => { e.preventDefault(); if(isConnected && !forceClosed) { sendCmd("MENU", 1); hapticFeedback(); } });
-            document.getElementById('btn-pause').addEventListener('click', (e) => { e.preventDefault(); if(isConnected && !forceClosed) { sendCmd("PAUSE", 1); hapticFeedback(); } });
-            document.getElementById('btn-disconnect').addEventListener('click', (e) => {
-                e.preventDefault();
+            let statusNoticeTimer = null;
+            function updateConnectionStatusBanner() {
+                if (!isConnected || forceClosed) return;
+                const stEl = document.getElementById('status');
+                if (useWebRTC && dataChannel && dataChannel.readyState === 'open') {
+                    stEl.innerText = "Conectado (P2P Rápido)";
+                    stEl.style.color = "#00e5ff";
+                } else if (client && client.isConnected()) {
+                    stEl.innerText = "Conectado (Nuvem MQTT)";
+                    stEl.style.color = "#2ecc71";
+                }
+            }
+
+            function flashStatusBanner(text, color = "#00e5ff") {
+                const stEl = document.getElementById('status');
+                stEl.innerText = text;
+                stEl.style.color = color;
+                if (statusNoticeTimer) clearTimeout(statusNoticeTimer);
+                statusNoticeTimer = setTimeout(() => {
+                    statusNoticeTimer = null;
+                    updateConnectionStatusBanner();
+                }, 1700);
+            }
+
+            let lastHapticAt = 0;
+            function hapticSoft(kind = 'action') {
+                if (!navigator.vibrate) return;
+                const now = Date.now();
+                if (kind === 'dir' && now - lastHapticAt < 45) return;
+                lastHapticAt = now;
+                try {
+                    if (kind === 'dir') navigator.vibrate(8);
+                    else if (kind === 'action') navigator.vibrate(12);
+                    else if (kind === 'mode4') navigator.vibrate([10, 28, 12]);
+                    else if (kind === 'system') navigator.vibrate(10);
+                    else navigator.vibrate(10);
+                } catch (_) {}
+            }
+
+            function triggerFatalDisconnect() { isConnected = false; forceClosed = true; clearInterval(pingInterval); releaseAllActiveCmds(); if (pc) pc.close(); if (client && client.isConnected()) client.disconnect(); document.getElementById('fatal-overlay').style.display = 'flex'; document.getElementById('player-id').innerText = "TV DESLIGADA"; document.getElementById('player-id').style.color = "#e74c3c"; document.getElementById('btn-disconnect').classList.add('disconnected'); }
+
+            function bindSystemTap(el, handler) {
+                if (!el) return;
+                let lastFire = 0;
+                const run = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const now = Date.now();
+                    if (now - lastFire < 180) return;
+                    lastFire = now;
+                    handler();
+                };
+                el.addEventListener('touchend', run, { passive: false });
+                el.addEventListener('click', run);
+            }
+
+            let isFourWayMode = localStorage.getItem('arcade_dpad_4way') === '1';
+            const joystickBaseEl = document.getElementById('joystick-base');
+            const btnDpadMode = document.getElementById('btn-dpad-mode');
+            function applyDpadModeUI() {
+                if (joystickBaseEl) joystickBaseEl.classList.toggle('four-way', isFourWayMode);
+                if (btnDpadMode) btnDpadMode.classList.toggle('mode-4way', isFourWayMode);
+            }
+            applyDpadModeUI();
+
+            bindSystemTap(btnDpadMode, () => {
+                releaseAllActiveCmds();
+                isFourWayMode = !isFourWayMode;
+                localStorage.setItem('arcade_dpad_4way', isFourWayMode ? '1' : '0');
+                applyDpadModeUI();
+                hapticSoft(isFourWayMode ? 'mode4' : 'system');
+                flashStatusBanner(isFourWayMode ? "Modo: 4 Direções (+)" : "Modo: Joystick Livre", "#00e5ff");
+            });
+
+            bindSystemTap(document.getElementById('btn-menu'), () => { if(isConnected && !forceClosed) { releaseAllActiveCmds(); sendCmd("MENU", 1); hapticSoft('system'); } });
+            bindSystemTap(document.getElementById('btn-pause'), () => { if(isConnected && !forceClosed) { releaseAllActiveCmds(); sendCmd("PAUSE", 1); hapticSoft('system'); } });
+            bindSystemTap(document.getElementById('btn-disconnect'), () => {
                 if(isConnected && !forceClosed) {
-                    sendCmd("EXIT", 1); isConnected = false; forceClosed = true; hapticFeedback();
+                    releaseAllActiveCmds();
+                    sendCmd("EXIT", 1, true); isConnected = false; forceClosed = true; hapticSoft('system');
                     document.getElementById('player-id').innerText = "DESCONECTADO"; document.getElementById('player-id').style.color = "#e74c3c"; document.getElementById('status').innerText = "Feche a aba e escaneie o QR Code novamente."; document.getElementById('status').style.color = "#e74c3c"; document.getElementById('btn-disconnect').classList.add('disconnected');
                     clearInterval(pingInterval); if (pc) pc.close(); setTimeout(() => { if (client && client.isConnected()) client.disconnect(); }, 500);
                 }
             });
 
-            let dpadCenter = {x: 0, y: 0, radius: 110}, actionCenters = {}, activeCmds = new Set();
+            let dpadCenter = {x: 0, y: 0, radius: 110}, actionCenters = {}, activeCmds = new Set(), joystickTouchId = null;
             const stickEl = document.getElementById('joystick-stick');
+            const DPAD_KEYS = ['U', 'D', 'L', 'R'];
+
+            function releaseAllActiveCmds() {
+                joystickTouchId = null;
+                stickEl.style.transition = 'transform 0.14s ease-out';
+                stickEl.style.transform = 'translate(0px, 0px)';
+                Object.values(actionCenters).forEach(btn => btn.el.classList.remove('active'));
+                if (activeCmds.size === 0) return;
+                const hadDpad = [...activeCmds].some(c => DPAD_KEYS.includes(c));
+                if (hadDpad) sendCmd('STOP', 1);
+                activeCmds.forEach(cmd => {
+                    if (!DPAD_KEYS.includes(cmd)) sendCmd(cmd + '_RELEASE', 1);
+                });
+                activeCmds.clear();
+            }
             
             function updateHitboxes() {
                 const dZone = document.getElementById('joystick-base').getBoundingClientRect();
                 dpadCenter = { x: dZone.left + dZone.width / 2, y: dZone.top + dZone.height / 2, radius: dZone.width / 2 };
-                const actionRadius = 55;
+                const actionRadius = Math.max(46, Math.round(dZone.width * 0.25));
                 ['Y', 'X', 'B', 'A'].forEach(btnKey => { const el = document.getElementById('btn-' + btnKey); if(el) { const rect = el.getBoundingClientRect(); actionCenters[btnKey] = { x: rect.left + rect.width/2, y: rect.top + rect.height/2, r: actionRadius, el: el }; } });
             }
 
-            const resizeObserver = new ResizeObserver(() => updateHitboxes()); resizeObserver.observe(document.body); updateHitboxes();
+            const resizeObserver = new ResizeObserver(() => updateHitboxes()); resizeObserver.observe(document.body);
+            window.addEventListener('resize', updateHitboxes);
+            window.addEventListener('orientationchange', () => setTimeout(updateHitboxes, 120));
+            if (window.visualViewport) window.visualViewport.addEventListener('resize', updateHitboxes);
+            window.addEventListener('blur', releaseAllActiveCmds);
+            document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllActiveCmds(); });
+            updateHitboxes();
 
             function handleTouchEvents(e) {
                 if (e.target.closest('.top-controls') || e.target.closest('#login-overlay')) return; 
                 e.preventDefault(); if (!isConnected || forceClosed) return; 
 
-                let newCmds = new Set(), isJoystickActive = false, stickVisualX = 0, stickVisualY = 0, uiUpdates = new Set();
-                for (let i = 0; i < e.touches.length; i++) {
-                    let tx = e.touches[i].clientX, ty = e.touches[i].clientY, dx = tx - dpadCenter.x, dy = ty - dpadCenter.y, dist = Math.sqrt(dx*dx + dy*dy);
-
-                    if (!isJoystickActive && dist < dpadCenter.radius + 50) {
-                        isJoystickActive = true;
-                        let angle = Math.atan2(dy, dx), maxVisualTravel = 110 - 35, visualDist = Math.min(dist, maxVisualTravel);
-                        stickVisualX = Math.cos(angle) * visualDist; stickVisualY = Math.sin(angle) * visualDist;
-
-                        if (dist > 25) { 
-                            let angleDeg = angle * (180 / Math.PI); if (angleDeg < 0) angleDeg += 360;
-                            if (angleDeg >= 337.5 || angleDeg < 22.5) { newCmds.add('R'); } else if (angleDeg >= 22.5 && angleDeg < 67.5) { newCmds.add('D'); newCmds.add('R'); } else if (angleDeg >= 67.5 && angleDeg < 112.5) { newCmds.add('D'); } else if (angleDeg >= 112.5 && angleDeg < 157.5) { newCmds.add('D'); newCmds.add('L'); } else if (angleDeg >= 157.5 && angleDeg < 202.5) { newCmds.add('L'); } else if (angleDeg >= 202.5 && angleDeg < 247.5) { newCmds.add('U'); newCmds.add('L'); } else if (angleDeg >= 247.5 && angleDeg < 292.5) { newCmds.add('U'); } else if (angleDeg >= 292.5 && angleDeg < 337.5) { newCmds.add('U'); newCmds.add('R'); }
+                const touches = Array.from(e.touches);
+                let joyTouch = null;
+                if (joystickTouchId !== null) {
+                    joyTouch = touches.find(t => t.identifier === joystickTouchId) || null;
+                    if (!joyTouch) joystickTouchId = null;
+                }
+                if (!joyTouch) {
+                    let bestDist = dpadCenter.radius + 54;
+                    for (let i = 0; i < touches.length; i++) {
+                        const t = touches[i];
+                        const dist = Math.hypot(t.clientX - dpadCenter.x, t.clientY - dpadCenter.y);
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            joyTouch = t;
                         }
                     }
-                    for (let key in actionCenters) { let btn = actionCenters[key], adx = tx - btn.x, ady = ty - btn.y; if (Math.sqrt(adx*adx + ady*ady) < btn.r) { newCmds.add(key); uiUpdates.add('ACT_' + key); } }
+                    if (joyTouch) joystickTouchId = joyTouch.identifier;
                 }
 
-                if (isJoystickActive) { stickEl.style.transition = 'none'; stickEl.style.transform = `translate(${stickVisualX}px, ${stickVisualY}px)`; } else { stickEl.style.transition = 'transform 0.15s ease-out'; stickEl.style.transform = `translate(0px, 0px)`; }
+                let newCmds = new Set(), stickVisualX = 0, stickVisualY = 0, uiUpdates = new Set();
+                if (joyTouch) {
+                    const dx = joyTouch.clientX - dpadCenter.x;
+                    const dy = joyTouch.clientY - dpadCenter.y;
+                    const dist = Math.hypot(dx, dy);
+                    const angle = Math.atan2(dy, dx);
+                    const maxVisualTravel = Math.max(48, dpadCenter.radius - 35);
+                    const visualDist = Math.min(dist, maxVisualTravel);
+
+                    let angleDeg = angle * (180 / Math.PI);
+                    if (angleDeg < 0) angleDeg += 360;
+
+                    if (isFourWayMode) {
+                        if (dist > 22) {
+                            let dir = 'R';
+                            if (angleDeg >= 315 || angleDeg < 45) dir = 'R';
+                            else if (angleDeg >= 45 && angleDeg < 135) dir = 'D';
+                            else if (angleDeg >= 135 && angleDeg < 225) dir = 'L';
+                            else dir = 'U';
+                            newCmds.add(dir);
+                            stickVisualX = (dir === 'R' ? visualDist : (dir === 'L' ? -visualDist : 0));
+                            stickVisualY = (dir === 'D' ? visualDist : (dir === 'U' ? -visualDist : 0));
+                        } else {
+                            stickVisualX = Math.cos(angle) * visualDist * 0.5;
+                            stickVisualY = Math.sin(angle) * visualDist * 0.5;
+                        }
+                    } else {
+                        stickVisualX = Math.cos(angle) * visualDist;
+                        stickVisualY = Math.sin(angle) * visualDist;
+                        if (dist > 24) { 
+                            if (angleDeg >= 337.5 || angleDeg < 22.5) { newCmds.add('R'); }
+                            else if (angleDeg >= 22.5 && angleDeg < 67.5) { newCmds.add('D'); newCmds.add('R'); }
+                            else if (angleDeg >= 67.5 && angleDeg < 112.5) { newCmds.add('D'); }
+                            else if (angleDeg >= 112.5 && angleDeg < 157.5) { newCmds.add('D'); newCmds.add('L'); }
+                            else if (angleDeg >= 157.5 && angleDeg < 202.5) { newCmds.add('L'); }
+                            else if (angleDeg >= 202.5 && angleDeg < 247.5) { newCmds.add('U'); newCmds.add('L'); }
+                            else if (angleDeg >= 247.5 && angleDeg < 292.5) { newCmds.add('U'); }
+                            else if (angleDeg >= 292.5 && angleDeg < 337.5) { newCmds.add('U'); newCmds.add('R'); }
+                        }
+                    }
+                }
+
+                for (let i = 0; i < touches.length; i++) {
+                    const t = touches[i];
+                    if (joystickTouchId !== null && t.identifier === joystickTouchId) continue;
+                    for (let key in actionCenters) {
+                        const btn = actionCenters[key];
+                        if (Math.hypot(t.clientX - btn.x, t.clientY - btn.y) < btn.r) {
+                            newCmds.add(key);
+                            uiUpdates.add('ACT_' + key);
+                        }
+                    }
+                }
+
+                if (joyTouch) { stickEl.style.transition = 'none'; stickEl.style.transform = `translate(${stickVisualX}px, ${stickVisualY}px)`; }
+                else { stickEl.style.transition = 'transform 0.14s ease-out'; stickEl.style.transform = `translate(0px, 0px)`; }
                 Object.values(actionCenters).forEach(btn => btn.el.classList.remove('active')); uiUpdates.forEach(ui => { if (ui.startsWith('ACT_')) actionCenters[ui.split('_')[1]].el.classList.add('active'); });
 
-                let oldHasDpad = [...activeCmds].some(c => ['U', 'D', 'L', 'R'].includes(c)), newHasDpad = [...newCmds].some(c => ['U', 'D', 'L', 'R'].includes(c));
+                let oldHasDpad = [...activeCmds].some(c => DPAD_KEYS.includes(c)), newHasDpad = [...newCmds].some(c => DPAD_KEYS.includes(c));
                 if (oldHasDpad && !newHasDpad) sendCmd('STOP', 1);
 
-                activeCmds.forEach(cmd => { if (!newCmds.has(cmd)) { if (!['U', 'D', 'L', 'R'].includes(cmd) || newHasDpad) { sendCmd(cmd + '_RELEASE', 1); } } });
-                newCmds.forEach(cmd => { if (!activeCmds.has(cmd)) { sendCmd(cmd, 0); hapticFeedback(); } });
+                activeCmds.forEach(cmd => {
+                    if (!newCmds.has(cmd)) {
+                        if (!DPAD_KEYS.includes(cmd) || newHasDpad) sendCmd(cmd + '_RELEASE', 1);
+                    }
+                });
+
+                let vibrateDir = false, vibrateAction = false;
+                newCmds.forEach(cmd => {
+                    if (!activeCmds.has(cmd)) {
+                        sendCmd(cmd, 1);
+                        if (DPAD_KEYS.includes(cmd)) vibrateDir = true;
+                        else vibrateAction = true;
+                    }
+                });
+                if (vibrateAction) hapticSoft('action');
+                else if (vibrateDir) hapticSoft('dir');
+
                 activeCmds = newCmds;
             }
 
