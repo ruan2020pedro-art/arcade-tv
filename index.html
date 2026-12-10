@@ -223,7 +223,7 @@
 
         <div id="grp-view-question" class="grp-view">
             <div class="grp-q-meta">
-                <span id="grp-q-badge">PERGUNTA 1/15</span>
+                <span id="grp-q-badge">PERGUNTA 1/20</span>
                 <span id="grp-q-cat">CATEGORIA</span>
                 <span class="grp-q-timer" id="grp-q-timer">20s</span>
             </div>
@@ -354,8 +354,10 @@
             });
 
             const topic = "arcade/game/" + roomId;
-            const clientId = (isGroupUrlMode ? ("grp_" + currentUid.slice(0, 10) + "_") : ("celular_" + playerId + "_")) + Date.now().toString(36);
+            const tabConnId = "c_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+            const clientIdBase = (isGroupUrlMode ? ("grp_" + currentUid.slice(0, 10) + "_") : ("celular_" + playerId + "_")) + tabConnId;
             let client, isConnected = true, pingInterval, reconnectDelay = 2000, forceClosed = false;
+            let mqttReconnectTimer = null, tvOfflineTimer = null;
 
             // --- MOTOR DE ADAPTAÇÃO PARA JOGOS EM GRUPO (6 ESTADOS) ---
             const groupOverlayEl = document.getElementById('group-overlay');
@@ -378,6 +380,11 @@
                 chosenIndex: null,
                 myScore: 0,
                 rematchVoted: null,
+                questionEndsAtLocal: 0,
+                rematchEndsAtLocal: 0,
+                rematchVotesCount: 0,
+                rematchTotalCount: 0,
+                uiTickTimer: null,
                 pingTimer: null,
                 watchdogTimer: null
             };
@@ -419,11 +426,22 @@
                 groupState.answeredQuestionId = null;
                 groupState.chosenIndex = null;
                 groupState.rematchVoted = null;
+                groupState.questionEndsAtLocal = 0;
+                groupState.rematchEndsAtLocal = 0;
                 groupState.myScore = 0;
                 if (groupState.pingTimer) { clearInterval(groupState.pingTimer); groupState.pingTimer = null; }
                 if (groupState.watchdogTimer) { clearInterval(groupState.watchdogTimer); groupState.watchdogTimer = null; }
+                if (groupState.uiTickTimer) { clearInterval(groupState.uiTickTimer); groupState.uiTickTimer = null; }
+                if (isGroupUrlMode) {
+                    // Em celulares abertos pelo QR de grupo (?modo=grupo), nunca expõe o joystick P1 fantasma
+                    document.getElementById('grp-answered-icon').innerText = '📺';
+                    document.getElementById('grp-answered-title').innerText = 'PARTIDA ENCERRADA';
+                    document.getElementById('grp-answered-detail').innerText = 'Aguarde um novo jogo em grupo na TV ou feche esta aba.';
+                    setGroupControllerMode('GROUP_ANSWERED');
+                    return;
+                }
                 setGroupControllerMode('GROUP_CLOSED');
-                if (reason && !isGroupUrlMode) {
+                if (reason) {
                     flashStatusBanner('Controle restaurado ao modo normal', '#00e5ff');
                 }
             }
@@ -439,36 +457,66 @@
                 }
                 if (!groupState.watchdogTimer) {
                     groupState.watchdogTimer = setInterval(() => {
-                        if (groupState.mode !== 'NORMAL' && (Date.now() - groupState.lastHeartbeatAt > 10500)) {
+                        if (groupState.mode !== 'NORMAL' && groupState.sessionId && (Date.now() - groupState.lastHeartbeatAt > 10500)) {
                             exitGroupMode('HEARTBEAT_TIMEOUT');
                         }
                     }, 2000);
+                }
+                if (!groupState.uiTickTimer) {
+                    groupState.uiTickTimer = setInterval(() => {
+                        const now = Date.now();
+                        if (groupState.mode === 'GROUP_QUESTION' && groupState.questionEndsAtLocal > 0) {
+                            const rem = Math.max(0, Math.ceil((groupState.questionEndsAtLocal - now) / 1000));
+                            const timerEl = document.getElementById('grp-q-timer');
+                            if (timerEl) {
+                                timerEl.innerText = rem + 's';
+                                timerEl.classList.toggle('urgent', rem <= 5);
+                            }
+                        } else if (groupState.mode === 'GROUP_RESULTS' && groupState.rematchEndsAtLocal > 0) {
+                            const remSec = Math.max(0, Math.ceil((groupState.rematchEndsAtLocal - now) / 1000));
+                            const st = document.getElementById('grp-rematch-status');
+                            if (st) {
+                                st.innerText = groupState.rematchVoted === true
+                                    ? `Revanche confirmada (${groupState.rematchVotesCount}/${groupState.rematchTotalCount}) • ${remSec}s`
+                                    : `Quer revanche? (${groupState.rematchVotesCount}/${groupState.rematchTotalCount} confirmados) • ${remSec}s`;
+                            }
+                        }
+                    }, 500);
                 }
             }
 
             function renderGroupCategories() {
                 const grid = document.getElementById('grp-cat-grid');
-                grid.innerHTML = '';
-                groupState.categories.forEach(cat => {
-                    const btn = document.createElement('button');
-                    btn.type = 'button';
-                    btn.className = 'grp-cat-btn' + (groupState.selectedCategories.has(cat.id) ? ' selected' : '');
-                    btn.innerHTML = `<span>${cat.icon || '🎯'}</span><span>${cat.name}</span>`;
-                    btn.addEventListener('click', () => {
-                        if (groupState.isReady) {
-                            groupState.isReady = false;
-                            sendGroupMsg({ type: 'SET_READY', sessionId: groupState.sessionId, uid: currentUid, ready: false });
-                        }
-                        if (groupState.selectedCategories.has(cat.id)) {
-                            groupState.selectedCategories.delete(cat.id);
-                        } else if (groupState.selectedCategories.size < 5) {
-                            groupState.selectedCategories.add(cat.id);
-                        }
-                        hapticSoft('action');
-                        sendGroupMsg({ type: 'SELECT_CATEGORIES', sessionId: groupState.sessionId, uid: currentUid, categories: Array.from(groupState.selectedCategories) });
-                        renderGroupCategories();
+                const catKey = groupState.categories.map(c => c.id).join(',');
+                // Cria os botões apenas uma vez para não destruir o DOM durante o toque de outros jogadores na sala
+                if (grid.dataset.catKey !== catKey) {
+                    grid.dataset.catKey = catKey;
+                    grid.innerHTML = '';
+                    groupState.categories.forEach(cat => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'grp-cat-btn';
+                        btn.dataset.catId = cat.id;
+                        btn.innerHTML = `<span>${cat.icon || '🎯'}</span><span>${cat.name}</span>`;
+                        btn.addEventListener('click', () => {
+                            if (groupState.isReady) {
+                                groupState.isReady = false;
+                                sendGroupMsg({ type: 'SET_READY', sessionId: groupState.sessionId, uid: currentUid, ready: false });
+                            }
+                            if (groupState.selectedCategories.has(cat.id)) {
+                                groupState.selectedCategories.delete(cat.id);
+                            } else if (groupState.selectedCategories.size < 5) {
+                                groupState.selectedCategories.add(cat.id);
+                            }
+                            hapticSoft('action');
+                            sendGroupMsg({ type: 'SELECT_CATEGORIES', sessionId: groupState.sessionId, uid: currentUid, categories: Array.from(groupState.selectedCategories) });
+                            renderGroupCategories();
+                        });
+                        grid.appendChild(btn);
                     });
-                    grid.appendChild(btn);
+                }
+                grid.querySelectorAll('.grp-cat-btn').forEach(btn => {
+                    btn.classList.toggle('selected', groupState.selectedCategories.has(btn.dataset.catId));
                 });
                 const count = groupState.selectedCategories.size;
                 const readyBtn = document.getElementById('grp-ready-btn');
@@ -540,6 +588,11 @@
                         document.getElementById('grp-answered-icon').innerText = '🔒';
                         document.getElementById('grp-answered-title').innerText = 'PARTIDA EM ANDAMENTO';
                         document.getElementById('grp-answered-detail').innerText = 'Aguarde a próxima rodada para entrar na sala.';
+                        setGroupControllerMode('GROUP_ANSWERED');
+                    } else if (msg.event === 'SESSION_FULL') {
+                        document.getElementById('grp-answered-icon').innerText = '🚫';
+                        document.getElementById('grp-answered-title').innerText = 'SALA CHEIA (12/12)';
+                        document.getElementById('grp-answered-detail').innerText = 'O limite máximo de 12 participantes foi atingido.';
                         setGroupControllerMode('GROUP_ANSWERED');
                     } else if (msg.event === 'ANSWER_ACCEPTED') {
                         groupState.answeredQuestionId = msg.data?.questionId || groupState.currentQuestionId;
@@ -621,10 +674,11 @@
                         groupState.currentQuestionId = q.id;
                         document.getElementById('grp-q-badge').innerText = isTiebreaker
                             ? '⚡ DESEMPATE'
-                            : `PERGUNTA ${p.questionNumber || 1}/${p.totalQuestions || 15}`;
+                            : `PERGUNTA ${p.questionNumber || 1}/${p.totalQuestions || 20}`;
                         document.getElementById('grp-q-cat').innerText = q.categoryName || '';
                         const timerEl = document.getElementById('grp-q-timer');
                         const rem = Math.max(0, Math.ceil(p.remainingSec || 0));
+                        groupState.questionEndsAtLocal = Date.now() + Math.max(0, (p.remainingSec || 0) * 1000);
                         timerEl.innerText = rem + 's';
                         timerEl.classList.toggle('urgent', rem <= 5);
                         document.getElementById('grp-q-text').innerText = q.prompt || '';
@@ -689,6 +743,9 @@
                         const remSec = Math.max(0, Math.ceil(p.rematchRemainingSec || 0));
                         const votes = p.rematchConfirmedCount || 0;
                         const total = p.rematchTotalCount || 0;
+                        groupState.rematchEndsAtLocal = Date.now() + Math.max(0, (p.rematchRemainingSec || 0) * 1000);
+                        groupState.rematchVotesCount = votes;
+                        groupState.rematchTotalCount = total;
                         document.getElementById('grp-rematch-status').innerText = groupState.rematchVoted === true
                             ? `Revanche confirmada (${votes}/${total}) • ${remSec}s`
                             : `Quer revanche? (${votes}/${total} confirmados) • ${remSec}s`;
@@ -700,20 +757,111 @@
             const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
             let pc = null, dataChannel = null, useWebRTC = false;
             
-            function sendWebRTCSignal(data) { if(client && client.isConnected()) { const message = new Paho.MQTT.Message(`RTC_SIG_P${playerId}_` + JSON.stringify(data)); message.destinationName = topic; message.qos = 0; client.send(message); } }
+            function sendWebRTCSignal(data) {
+                if (client && client.isConnected()) {
+                    try {
+                        const payloadObj = Object.assign({ from: 'C', connId: tabConnId }, data);
+                        const message = new Paho.MQTT.Message(`RTC_SIG_P${playerId}_` + JSON.stringify(payloadObj));
+                        message.destinationName = topic;
+                        message.qos = 0;
+                        client.send(message);
+                    } catch (_) {}
+                }
+            }
+
+            function scheduleReconnect(delayMs) {
+                if (!isConnected || forceClosed) return;
+                if (mqttReconnectTimer) clearTimeout(mqttReconnectTimer);
+                mqttReconnectTimer = setTimeout(() => {
+                    mqttReconnectTimer = null;
+                    connectMQTT();
+                }, delayMs);
+            }
+
+            function triggerSlotOccupied(ownerName) {
+                isConnected = false;
+                forceClosed = true;
+                if (mqttReconnectTimer) { clearTimeout(mqttReconnectTimer); mqttReconnectTimer = null; }
+                if (tvOfflineTimer) { clearTimeout(tvOfflineTimer); tvOfflineTimer = null; }
+                clearInterval(pingInterval);
+                releaseAllActiveCmds();
+                if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+                if (client && client.isConnected()) { try { client.disconnect(); } catch (_) {} }
+                const fatalEl = document.getElementById('fatal-overlay');
+                if (fatalEl) {
+                    const h1 = fatalEl.querySelector('h1');
+                    const p = fatalEl.querySelector('p');
+                    if (h1) h1.innerText = `PLAY ${playerId} JÁ ESTÁ EM USO`;
+                    if (p) p.innerHTML = `Este controle já está conectado por <strong>${ownerName || ('Player ' + playerId)}</strong>.<br><br>Feche esta aba e escaneie o QR Code do outro jogador na TV.`;
+                    fatalEl.style.display = 'flex';
+                }
+                document.getElementById('player-id').innerText = "SLOT OCUPADO";
+                document.getElementById('player-id').style.color = "#f8b800";
+                document.getElementById('btn-disconnect').classList.add('disconnected');
+            }
+
+            function sendHandshakeToTV() {
+                if (!isConnected || forceClosed) return;
+                if (!isGroupUrlMode) {
+                    sendCmd("CONNECT:" + currentUid + "|" + tabConnId, 1, true);
+                    if (currentName) {
+                        sendCmd("PROFILE:" + currentName + "|" + currentEmoji + "|" + currentUid, 1, true);
+                        sendCmd("SAVE_SYNC:" + JSON.stringify(mySaves), 1, true);
+                    }
+                }
+                if ((isGroupUrlMode || groupState.sessionId) && currentName) {
+                    sendGroupMsg({ type: 'JOIN', sessionId: groupState.sessionId || null, uid: currentUid, name: currentName, emoji: currentEmoji });
+                }
+            }
 
             function connectMQTT() {
-                if(!isConnected || forceClosed) return; 
-                client = new Paho.MQTT.Client("broker.emqx.io", 8084, "/mqtt", clientId);
+                if (!isConnected || forceClosed) return;
+                if (mqttReconnectTimer) { clearTimeout(mqttReconnectTimer); mqttReconnectTimer = null; }
+                if (client) {
+                    try { if (client.isConnected()) client.disconnect(); } catch (_) {}
+                }
+                const instanceClientId = clientIdBase + "_" + Math.random().toString(36).slice(2, 6);
+                client = new Paho.MQTT.Client("broker.emqx.io", 8084, "/mqtt", instanceClientId);
                 const willMessage = new Paho.MQTT.Message(
                     isGroupUrlMode
                         ? ('GRP_C2T:' + JSON.stringify({ type: 'DISCONNECTED', sessionId: groupState.sessionId, uid: currentUid }))
-                        : ("P" + playerId + "_DISCONNECTED")
+                        : ("P" + playerId + "_DISCONNECTED:" + currentUid + "|" + tabConnId)
                 ); willMessage.destinationName = topic; willMessage.qos = 0; willMessage.retained = false;
 
                 client.onMessageArrived = (message) => {
                     const payload = message.payloadString;
-                    if (payload === "SYS_TV_OFFLINE") { exitGroupMode('TV_OFFLINE'); triggerFatalDisconnect(); return; }
+                    if (payload === "SYS_TV_ONLINE") {
+                        if (tvOfflineTimer) { clearTimeout(tvOfflineTimer); tvOfflineTimer = null; }
+                        if (isConnected && !forceClosed) {
+                            updateConnectionStatusBanner();
+                            sendHandshakeToTV();
+                        }
+                        return;
+                    }
+                    if (payload === "SYS_TV_OFFLINE") {
+                        if (!isConnected || forceClosed) return;
+                        document.getElementById('status').innerText = "TV oscilou, reconectando...";
+                        document.getElementById('status').style.color = "#ffaa00";
+                        if (tvOfflineTimer) clearTimeout(tvOfflineTimer);
+                        tvOfflineTimer = setTimeout(() => {
+                            tvOfflineTimer = null;
+                            if (isConnected && !forceClosed) {
+                                exitGroupMode('TV_OFFLINE');
+                                triggerFatalDisconnect();
+                            }
+                        }, 15000);
+                        return;
+                    }
+                    if (payload.startsWith(`SYS_SLOT_OCCUPIED_P${playerId}:`)) {
+                        const rest = payload.substring((`SYS_SLOT_OCCUPIED_P${playerId}:`).length);
+                        const sep = rest.indexOf(':');
+                        const targetConn = sep > -1 ? rest.substring(0, sep) : rest;
+                        const ownerName = sep > -1 ? rest.substring(sep + 1) : '';
+                        if (!targetConn || targetConn === tabConnId) {
+                            triggerSlotOccupied(ownerName);
+                        }
+                        return;
+                    }
                     if (payload.startsWith('GRP_T2C:')) {
                         try { handleGroupHostMessage(JSON.parse(payload.substring(8))); } catch (_) {}
                         return;
@@ -733,8 +881,11 @@
                     if (payload.startsWith(`RTC_SIG_P${playerId}_`)) {
                         let data = null;
                         try { data = JSON.parse(payload.substring(11)); } catch(e) { return; }
+                        if (data.from === 'C') return; // Ignora eco dos próprios sinais do celular
+                        if (data.connId && data.connId !== tabConnId) return; // Ignora oferta destinada a outra aba
                         if (data.type === 'offer') {
-                            if (pc) pc.close(); pc = new RTCPeerConnection(rtcConfig);
+                            if (pc) { try { pc.close(); } catch (_) {} }
+                            pc = new RTCPeerConnection(rtcConfig);
                             pc.onicecandidate = e => { if(e.candidate) sendWebRTCSignal({type: 'candidate', candidate: e.candidate}); };
                             pc.onconnectionstatechange = () => {
                                 if (pc && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
@@ -747,7 +898,7 @@
                                 dataChannel.onopen = () => { useWebRTC = true; updateConnectionStatusBanner(); };
                                 dataChannel.onclose = () => { useWebRTC = false; updateConnectionStatusBanner(); };
                                 dataChannel.onerror = () => { useWebRTC = false; updateConnectionStatusBanner(); };
-                                dataChannel.onmessage = e => { if (e.data === "SYS_TV_OFFLINE") triggerFatalDisconnect(); else if (e.data.startsWith("SYS_PING_P" + playerId + "_")) sendCmd("PONG_" + e.data.split("_")[3], 0); };
+                                dataChannel.onmessage = e => { if (e.data.startsWith("SYS_PING_P" + playerId + "_")) sendCmd("PONG_" + e.data.split("_")[3], 0); };
                             };
                             pc.setRemoteDescription(new RTCSessionDescription(data.offer)).then(() => pc.createAnswer()).then(answer => pc.setLocalDescription(answer).then(() => answer)).then(answer => sendWebRTCSignal({type: 'answer', answer: answer})).catch(() => {});
                         } else if (data.type === 'candidate' && pc) { pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {}); }
@@ -756,34 +907,67 @@
                     if (payload.startsWith("SYS_PING_P" + playerId + "_")) sendCmd("PONG_" + payload.split("_")[3], 0);
                 };
 
-                client.onConnectionLost = () => { if (isConnected && !forceClosed) { document.getElementById('status').innerText = "Reconectando..."; document.getElementById('status').style.color = "#ffaa00"; reconnectDelay = Math.min(reconnectDelay * 1.5, 30000); setTimeout(connectMQTT, reconnectDelay); } };
+                client.onConnectionLost = () => {
+                    if (isConnected && !forceClosed) {
+                        useWebRTC = false;
+                        document.getElementById('status').innerText = "Reconectando...";
+                        document.getElementById('status').style.color = "#ffaa00";
+                        reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
+                        scheduleReconnect(reconnectDelay);
+                    }
+                };
                 
                 client.connect({
-                    useSSL: true, timeout: 5, willMessage: willMessage,
+                    useSSL: true, timeout: 8, keepAliveInterval: 15, cleanSession: true, willMessage: willMessage,
                     onSuccess: () => {
-                        if (forceClosed) { client.disconnect(); return; }
+                        if (forceClosed) { try { client.disconnect(); } catch (_) {} return; }
                         reconnectDelay = 2000; client.subscribe(topic); 
                         document.getElementById('status').innerText = "Conectado (Nuvem MQTT)"; document.getElementById('status').style.color = "#2ecc71";
+                        sendHandshakeToTV();
                         if (!isGroupUrlMode) {
-                            sendCmd("CONNECT", 1, true); 
-                            if (currentName) { 
-                                // Envia para a TV o nome, emoji e identificador persistente na reconexão automática
-                                sendCmd("PROFILE:" + currentName + "|" + currentEmoji + "|" + currentUid, 1, true); 
-                                sendCmd("SAVE_SYNC:" + JSON.stringify(mySaves), 1, true);
-                            }
-                            clearInterval(pingInterval); pingInterval = setInterval(() => { if (isConnected && !forceClosed) sendCmd("PING", 0); }, 5000);
-                        }
-                        if ((isGroupUrlMode || groupState.sessionId) && currentName) {
-                            sendGroupMsg({ type: 'JOIN', sessionId: groupState.sessionId || null, uid: currentUid, name: currentName, emoji: currentEmoji });
+                            clearInterval(pingInterval);
+                            // PING sempre via MQTT para evitar falso timeout caso o canal WebRTC fique ocioso
+                            pingInterval = setInterval(() => {
+                                if (isConnected && !forceClosed) sendCmd("PING:" + currentUid + "|" + tabConnId, 0, true);
+                            }, 5000);
                         }
                     },
-                    onFailure: () => { if (isConnected && !forceClosed) { document.getElementById('status').innerText = "Falha, tentando novamente..."; document.getElementById('status').style.color = "#e74c3c"; reconnectDelay = Math.min(reconnectDelay * 1.5, 30000); setTimeout(connectMQTT, reconnectDelay); } }
+                    onFailure: () => {
+                        if (isConnected && !forceClosed) {
+                            document.getElementById('status').innerText = "Falha, tentando novamente...";
+                            document.getElementById('status').style.color = "#e74c3c";
+                            reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
+                            scheduleReconnect(reconnectDelay);
+                        }
+                    }
                 });
             }
+
+            window.addEventListener('online', () => {
+                if (!isConnected || forceClosed) return;
+                if (!client || !client.isConnected()) {
+                    reconnectDelay = 1000;
+                    connectMQTT();
+                } else {
+                    sendHandshakeToTV();
+                }
+            });
+
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && isConnected && !forceClosed) {
+                    if (!client || !client.isConnected()) {
+                        reconnectDelay = 500;
+                        connectMQTT();
+                    } else if (!isGroupUrlMode) {
+                        sendCmd("PING:" + currentUid + "|" + tabConnId, 0, true);
+                    }
+                }
+            });
 
             connectMQTT();
             
             function sendCmd(cmd, qos = 1, forceMQTT = false) {
+                if (isGroupUrlMode) return; // Celular aberto via QR de grupo nunca envia comandos P1/P2
                 const fullCmd = "P" + playerId + "_" + cmd;
                 if (useWebRTC && dataChannel && dataChannel.readyState === 'open' && !forceMQTT) {
                     try {
@@ -883,9 +1067,11 @@
             bindSystemTap(document.getElementById('btn-disconnect'), () => {
                 if(isConnected && !forceClosed) {
                     releaseAllActiveCmds();
-                    sendCmd("EXIT", 1, true); isConnected = false; forceClosed = true; hapticSoft('system');
+                    if (mqttReconnectTimer) { clearTimeout(mqttReconnectTimer); mqttReconnectTimer = null; }
+                    if (tvOfflineTimer) { clearTimeout(tvOfflineTimer); tvOfflineTimer = null; }
+                    sendCmd("EXIT:" + currentUid + "|" + tabConnId, 1, true); isConnected = false; forceClosed = true; hapticSoft('system');
                     document.getElementById('player-id').innerText = "DESCONECTADO"; document.getElementById('player-id').style.color = "#e74c3c"; document.getElementById('status').innerText = "Feche a aba e escaneie o QR Code novamente."; document.getElementById('status').style.color = "#e74c3c"; document.getElementById('btn-disconnect').classList.add('disconnected');
-                    clearInterval(pingInterval); if (pc) pc.close(); setTimeout(() => { if (client && client.isConnected()) client.disconnect(); }, 500);
+                    clearInterval(pingInterval); if (pc) { try { pc.close(); } catch (_) {} } setTimeout(() => { if (client && client.isConnected()) { try { client.disconnect(); } catch (_) {} } }, 500);
                 }
             });
 
