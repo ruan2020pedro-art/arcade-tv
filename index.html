@@ -778,6 +778,28 @@
                 }, delayMs);
             }
 
+            function triggerAlreadyInOtherSlot(otherSlot) {
+                isConnected = false;
+                forceClosed = true;
+                if (mqttReconnectTimer) { clearTimeout(mqttReconnectTimer); mqttReconnectTimer = null; }
+                if (tvOfflineTimer) { clearTimeout(tvOfflineTimer); tvOfflineTimer = null; }
+                clearInterval(pingInterval);
+                releaseAllActiveCmds();
+                if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+                if (client && client.isConnected()) { try { client.disconnect(); } catch (_) {} }
+                const fatalEl = document.getElementById('fatal-overlay');
+                if (fatalEl) {
+                    const h1 = fatalEl.querySelector('h1');
+                    const p = fatalEl.querySelector('p');
+                    if (h1) h1.innerText = `VOCÊ JÁ ESTÁ NO PLAY ${otherSlot}`;
+                    if (p) p.innerHTML = `Este aparelho já está conectado como <strong>PLAY ${otherSlot}</strong>.<br><br>Volte para a aba do PLAY ${otherSlot} ou use outro celular para o PLAY ${playerId}.`;
+                    fatalEl.style.display = 'flex';
+                }
+                document.getElementById('player-id').innerText = `JÁ NO PLAY ${otherSlot}`;
+                document.getElementById('player-id').style.color = "#f8b800";
+                document.getElementById('btn-disconnect').classList.add('disconnected');
+            }
+
             function triggerSlotOccupied(ownerName) {
                 isConnected = false;
                 forceClosed = true;
@@ -850,6 +872,16 @@
                                 triggerFatalDisconnect();
                             }
                         }, 15000);
+                        return;
+                    }
+                    if (payload.startsWith(`SYS_ALREADY_IN_OTHER_SLOT_P${playerId}:`)) {
+                        const rest = payload.substring((`SYS_ALREADY_IN_OTHER_SLOT_P${playerId}:`).length);
+                        const sep = rest.indexOf(':');
+                        const targetConn = sep > -1 ? rest.substring(0, sep) : rest;
+                        const otherSlot = sep > -1 ? rest.substring(sep + 1) : (playerId === '1' ? '2' : '1');
+                        if (!targetConn || targetConn === tabConnId) {
+                            triggerAlreadyInOtherSlot(otherSlot);
+                        }
                         return;
                     }
                     if (payload.startsWith(`SYS_SLOT_OCCUPIED_P${playerId}:`)) {
