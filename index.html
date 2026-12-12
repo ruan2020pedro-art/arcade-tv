@@ -375,6 +375,8 @@
                 categories: [],
                 selectedCategories: new Set(),
                 isReady: false,
+                readyLockUntil: 0,
+                blockedReason: null,
                 currentQuestionId: null,
                 answeredQuestionId: null,
                 chosenIndex: null,
@@ -422,6 +424,8 @@
                 groupState.sessionId = null;
                 groupState.selectedCategories.clear();
                 groupState.isReady = false;
+                groupState.readyLockUntil = 0;
+                groupState.blockedReason = null;
                 groupState.currentQuestionId = null;
                 groupState.answeredQuestionId = null;
                 groupState.chosenIndex = null;
@@ -501,6 +505,7 @@
                         btn.addEventListener('click', () => {
                             if (groupState.isReady) {
                                 groupState.isReady = false;
+                                groupState.readyLockUntil = Date.now() + 1800;
                                 sendGroupMsg({ type: 'SET_READY', sessionId: groupState.sessionId, uid: currentUid, ready: false });
                             }
                             if (groupState.selectedCategories.has(cat.id)) {
@@ -531,6 +536,7 @@
                 const count = groupState.selectedCategories.size;
                 if (count < 2 || count > 5 || !groupState.sessionId) return;
                 groupState.isReady = !groupState.isReady;
+                groupState.readyLockUntil = Date.now() + 1800;
                 hapticSoft('mode4');
                 sendGroupMsg({ type: 'SELECT_CATEGORIES', sessionId: groupState.sessionId, uid: currentUid, categories: Array.from(groupState.selectedCategories) });
                 sendGroupMsg({ type: 'SET_READY', sessionId: groupState.sessionId, uid: currentUid, ready: groupState.isReady });
@@ -585,11 +591,13 @@
 
                 if (msg.type === 'GROUP_PLAYER_ACK' && msg.uid === currentUid) {
                     if (msg.event === 'SESSION_LOCKED') {
+                        groupState.blockedReason = 'SESSION_LOCKED';
                         document.getElementById('grp-answered-icon').innerText = '🔒';
                         document.getElementById('grp-answered-title').innerText = 'PARTIDA EM ANDAMENTO';
                         document.getElementById('grp-answered-detail').innerText = 'Aguarde a próxima rodada para entrar na sala.';
                         setGroupControllerMode('GROUP_ANSWERED');
                     } else if (msg.event === 'SESSION_FULL') {
+                        groupState.blockedReason = 'SESSION_FULL';
                         document.getElementById('grp-answered-icon').innerText = '🚫';
                         document.getElementById('grp-answered-title').innerText = 'SALA CHEIA (12/12)';
                         document.getElementById('grp-answered-detail').innerText = 'O limite máximo de 12 participantes foi atingido.';
@@ -619,6 +627,8 @@
                     if (switchedSession) {
                         groupState.selectedCategories.clear();
                         groupState.isReady = false;
+                        groupState.readyLockUntil = 0;
+                        groupState.blockedReason = null;
                         groupState.answeredQuestionId = null;
                         groupState.currentQuestionId = null;
                         groupState.rematchVoted = null;
@@ -627,11 +637,30 @@
                         }
                     }
 
+                    // Garante que quem foi barrado (sala cheia ou partida já iniciada) não veja botões de resposta nem revanche
+                    const isKnownParticipant = !!(p.scores && Object.prototype.hasOwnProperty.call(p.scores, currentUid));
+                    if (isKnownParticipant) {
+                        groupState.blockedReason = null;
+                    } else if (msg.state !== 'GROUP_LOBBY' || groupState.blockedReason === 'SESSION_FULL') {
+                        const isFull = groupState.blockedReason === 'SESSION_FULL';
+                        document.getElementById('grp-answered-icon').innerText = isFull ? '🚫' : '🔒';
+                        document.getElementById('grp-answered-title').innerText = isFull ? 'SALA CHEIA (12/12)' : 'PARTIDA EM ANDAMENTO';
+                        document.getElementById('grp-answered-detail').innerText = isFull
+                            ? 'O limite máximo de 12 participantes foi atingido.'
+                            : 'Aguarde a próxima rodada para entrar na sala.';
+                        setGroupControllerMode('GROUP_ANSWERED');
+                        return;
+                    }
+
                     if (msg.state === 'GROUP_LOBBY') {
                         if (Array.isArray(p.categories)) groupState.categories = p.categories;
                         const me = (p.players || []).find(pl => pl.uid === currentUid);
                         if (me) {
-                            groupState.isReady = !!me.ready;
+                            // Evita que um broadcast atrasado de outro jogador desmarque visualmente o botão "Pronto" recém-clicado
+                            if (Date.now() >= groupState.readyLockUntil || !!me.ready === groupState.isReady) {
+                                groupState.isReady = !!me.ready;
+                                if (!!me.ready === groupState.isReady) groupState.readyLockUntil = 0;
+                            }
                             if (Array.isArray(me.categories) && me.categories.length > 0 && groupState.selectedCategories.size === 0) {
                                 me.categories.forEach(c => groupState.selectedCategories.add(c));
                             }
@@ -685,8 +714,9 @@
 
                         const optsEl = document.getElementById('grp-options-grid');
                         const letters = ['A', 'B', 'C', 'D'];
-                        if (optsEl.dataset.qid !== String(q.id)) {
-                            optsEl.dataset.qid = String(q.id);
+                        const optCacheKey = `${groupState.sessionId}:${q.id}:${(q.options || []).join('|')}`;
+                        if (optsEl.dataset.qid !== optCacheKey) {
+                            optsEl.dataset.qid = optCacheKey;
                             optsEl.innerHTML = '';
                             (q.options || []).forEach((optText, idx) => {
                                 const b = document.createElement('button');
