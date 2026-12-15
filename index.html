@@ -180,6 +180,251 @@
         .grp-rematch-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; margin-top: 6px; }
         .grp-danger-btn { width: 100%; padding: 15px 14px; border: none; border-radius: 14px; font-family: 'Press Start 2P', cursive; font-size: 11px; cursor: pointer; background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%); color: #fff; box-shadow: 0 4px 0 #7f1d1d; }
         @media (max-width: 520px) { .grp-options-grid { grid-template-columns: 1fr; } }
+
+        /* --- RABISCO MOBILE UI (DOODLE) --- */
+        #group-overlay.rabisco-light {
+            background: #FFFDF7;
+            background-image: radial-gradient(rgba(118, 85, 217, 0.14) 1.5px, transparent 1.5px);
+            background-size: 20px 20px;
+            color: #1F2235;
+        }
+        #group-overlay.rabisco-light .grp-header {
+            background: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            box-shadow: 0 3px 0 #1F2235;
+            margin-bottom: 8px;
+            padding: 6px 10px;
+        }
+        #group-overlay.rabisco-light .grp-player-name { color: #7655D9; }
+        #group-overlay.rabisco-light .grp-score-badge { background: #FFC83D; color: #1F2235; border: 2px solid #1F2235; }
+        #group-overlay.rabisco-light .grp-exit-btn { background: #FF795B; color: #FFFFFF; border: 2px solid #1F2235; }
+        #group-overlay.rabisco-drawing-lock { overflow: hidden; touch-action: none; overscroll-behavior: none; padding: 8px 10px 10px; }
+
+        .rbs-mob-card {
+            background: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            border-radius: 20px;
+            padding: 22px 18px;
+            box-shadow: 0 5px 0 #1F2235;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            text-align: center;
+            width: 100%;
+            max-width: 400px;
+            margin: auto;
+        }
+        .rbs-mob-logo { font-family: 'Press Start 2P', cursive; font-size: 20px; color: #7655D9; text-shadow: 2px 2px 0 #FFC83D; }
+        .rbs-mob-sub { font-size: 14px; font-weight: 600; color: #4A4D68; margin: 0; line-height: 1.4; }
+        .rbs-mob-btn {
+            width: 100%;
+            padding: 14px 16px;
+            border: 2.5px solid #1F2235;
+            border-radius: 14px;
+            font-family: 'Work Sans', sans-serif;
+            font-size: 16px;
+            font-weight: 800;
+            cursor: pointer;
+            background: #48C995;
+            color: #1F2235;
+            box-shadow: 0 4px 0 #1F2235;
+        }
+        .rbs-mob-btn.is-ready { background: #32A8E8; color: #FFFFFF; }
+        .rbs-mob-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 #1F2235; }
+
+        /* Drawer screen */
+        .rbs-draw-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; width: 100%; max-width: 680px; margin: 0 auto; }
+        .rbs-secret-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            background: #7655D9;
+            color: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            border-radius: 14px;
+            padding: 7px 12px;
+            box-shadow: 0 3px 0 #1F2235;
+            flex-shrink: 0;
+        }
+        .rbs-secret-word-wrap { display: flex; flex-direction: column; min-width: 0; }
+        .rbs-secret-label { font-size: 10px; font-weight: 700; color: #FFC83D; text-transform: uppercase; letter-spacing: 0.6px; }
+        .rbs-secret-word { font-size: 18px; font-weight: 800; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .rbs-timer-pill {
+            background: #FFC83D;
+            color: #1F2235;
+            border: 2px solid #1F2235;
+            border-radius: 10px;
+            padding: 5px 10px;
+            font-size: 16px;
+            font-weight: 800;
+            flex-shrink: 0;
+        }
+        .rbs-timer-pill.urgent { background: #FF795B; color: #FFFFFF; }
+
+        .rbs-canvas-box {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        #rbs-mob-canvas {
+            max-width: 100%;
+            max-height: 100%;
+            aspect-ratio: 16 / 10;
+            width: 100%;
+            background: #FFFFFF;
+            border: 3px solid #1F2235;
+            border-radius: 14px;
+            box-shadow: 0 4px 0 #1F2235;
+            touch-action: none;
+            display: block;
+        }
+        .rbs-toolbar {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            flex-shrink: 0;
+            background: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            border-radius: 14px;
+            padding: 7px 8px;
+            box-shadow: 0 3px 0 #1F2235;
+        }
+        .rbs-colors-row { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+        .rbs-color-btn {
+            height: 28px;
+            border-radius: 50%;
+            border: 2.5px solid #1F2235;
+            cursor: pointer;
+            padding: 0;
+            margin: 0 auto;
+            width: 28px;
+        }
+        .rbs-color-btn.active { transform: scale(1.18); box-shadow: 0 0 0 3px #FFC83D; }
+        .rbs-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+        .rbs-size-group, .rbs-action-group { display: flex; align-items: center; gap: 6px; }
+        .rbs-tool-btn {
+            height: 34px;
+            min-width: 38px;
+            padding: 0 10px;
+            border-radius: 10px;
+            border: 2px solid #1F2235;
+            background: #F4F1FF;
+            color: #1F2235;
+            font-family: 'Work Sans', sans-serif;
+            font-size: 12px;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
+        .rbs-tool-btn.active { background: #7655D9; color: #FFFFFF; }
+        .rbs-tool-btn.danger { background: #FFE6E0; color: #B91C1C; }
+        .rbs-dot { border-radius: 50%; background: currentColor; display: inline-block; }
+
+        /* Clear confirmation modal */
+        #rbs-clear-modal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 6000;
+            background: rgba(23, 20, 43, 0.72);
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        #rbs-clear-modal.active { display: flex; }
+        .rbs-modal-box {
+            background: #FFFFFF;
+            color: #1F2235;
+            border: 3px solid #1F2235;
+            border-radius: 20px;
+            padding: 20px;
+            max-width: 310px;
+            width: 100%;
+            text-align: center;
+            box-shadow: 0 6px 0 #1F2235;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .rbs-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        /* Guesser screen */
+        #grp-view-rbs-guess { width: 100%; max-width: 440px; margin: auto; }
+        .rbs-guess-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            background: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            border-radius: 14px;
+            padding: 8px 12px;
+            box-shadow: 0 3px 0 #1F2235;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        .rbs-hint-card {
+            background: #FFFFFF;
+            border: 2.5px solid #1F2235;
+            border-radius: 16px;
+            padding: 14px 12px;
+            box-shadow: 0 4px 0 #1F2235;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+        .rbs-cat-chip {
+            background: #32A8E8;
+            color: #FFFFFF;
+            border: 2px solid #1F2235;
+            border-radius: 999px;
+            padding: 3px 12px;
+            font-size: 12px;
+            font-weight: 800;
+        }
+        .rbs-slots-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+        .rbs-slot {
+            min-width: 18px;
+            height: 26px;
+            border-bottom: 3px solid #1F2235;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            font-weight: 800;
+            color: #7655D9;
+        }
+        .rbs-slot-gap { width: 12px; }
+        .rbs-guess-form { display: flex; flex-direction: column; gap: 10px; }
+        .rbs-guess-input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 14px 16px;
+            border: 2.5px solid #1F2235;
+            border-radius: 14px;
+            background: #FFFFFF;
+            color: #1F2235;
+            font-family: 'Work Sans', sans-serif;
+            font-size: 17px;
+            font-weight: 700;
+            outline: none;
+            box-shadow: 0 4px 0 #1F2235;
+        }
+        .rbs-guess-feedback {
+            min-height: 22px;
+            text-align: center;
+            font-size: 14px;
+            font-weight: 700;
+            color: #FF795B;
+        }
+        .rbs-guess-feedback.ok { color: #168F62; }
     </style>
 </head>
 <body>
@@ -249,6 +494,76 @@
                     <button type="button" class="grp-primary-btn" id="grp-rematch-yes">REVANCHE</button>
                     <button type="button" class="grp-danger-btn" id="grp-rematch-no">SAIR</button>
                 </div>
+            </div>
+        </div>
+
+        <!-- RABISCO: LOBBY -->
+        <div id="grp-view-rbs-lobby" class="grp-view">
+            <div class="rbs-mob-card">
+                <div class="rbs-mob-logo">✏️ RABISCO</div>
+                <p class="rbs-mob-sub" id="rbs-lobby-hint">Aguardando jogadores (mín. 3)...</p>
+                <p class="rbs-mob-sub">3 ciclos (Fácil → Média → Difícil). Todos desenham e adivinham!</p>
+                <button type="button" class="rbs-mob-btn" id="rbs-ready-btn">ESTOU PRONTO!</button>
+            </div>
+        </div>
+
+        <!-- RABISCO: DESENHISTA -->
+        <div id="grp-view-rbs-draw" class="grp-view">
+            <div class="rbs-draw-shell">
+                <div class="rbs-secret-bar">
+                    <div class="rbs-secret-word-wrap">
+                        <span class="rbs-secret-label">Sua palavra secreta</span>
+                        <span class="rbs-secret-word" id="rbs-secret-word">CARREGANDO...</span>
+                    </div>
+                    <div class="rbs-timer-pill" id="rbs-draw-timer">80s</div>
+                </div>
+                <div class="rbs-canvas-box">
+                    <canvas id="rbs-mob-canvas" width="960" height="600"></canvas>
+                </div>
+                <div class="rbs-toolbar">
+                    <div class="rbs-colors-row" id="rbs-colors-row"></div>
+                    <div class="rbs-tools-row">
+                        <div class="rbs-size-group">
+                            <button type="button" class="rbs-tool-btn rbs-size-btn" data-w="0" aria-label="Pincel fino"><span class="rbs-dot" style="width:6px;height:6px;"></span></button>
+                            <button type="button" class="rbs-tool-btn rbs-size-btn active" data-w="1" aria-label="Pincel médio"><span class="rbs-dot" style="width:11px;height:11px;"></span></button>
+                            <button type="button" class="rbs-tool-btn rbs-size-btn" data-w="2" aria-label="Pincel grosso"><span class="rbs-dot" style="width:16px;height:16px;"></span></button>
+                        </div>
+                        <div class="rbs-action-group">
+                            <button type="button" class="rbs-tool-btn" id="rbs-eraser-btn">🧽 Borracha</button>
+                            <button type="button" class="rbs-tool-btn" id="rbs-undo-btn">↩ Desfazer</button>
+                            <button type="button" class="rbs-tool-btn danger" id="rbs-clear-btn">🗑 Limpar</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RABISCO: PALPITES -->
+        <div id="grp-view-rbs-guess" class="grp-view">
+            <div class="rbs-guess-meta">
+                <span id="rbs-guess-drawer">🎨 Desenhando: ...</span>
+                <span class="rbs-timer-pill" id="rbs-guess-timer">80s</span>
+            </div>
+            <div class="rbs-hint-card">
+                <div id="rbs-guess-cat" class="rbs-cat-chip" style="display:none;"></div>
+                <div id="rbs-guess-slots" class="rbs-slots-row"></div>
+                <div class="rbs-mob-sub" id="rbs-guess-count-hint">Adivinhe o que está na TV!</div>
+            </div>
+            <form id="rbs-guess-form" class="rbs-guess-form" autocomplete="off">
+                <input type="text" id="rbs-guess-input" class="rbs-guess-input" maxlength="50" placeholder="Digite seu palpite..." autocomplete="off" autocorrect="off" spellcheck="false" />
+                <button type="submit" class="rbs-mob-btn" id="rbs-guess-submit">ENVIAR PALPITE</button>
+            </form>
+            <div id="rbs-guess-feedback" class="rbs-guess-feedback"></div>
+        </div>
+    </div>
+
+    <div id="rbs-clear-modal" role="dialog" aria-modal="true">
+        <div class="rbs-modal-box">
+            <strong style="font-size:18px;">Apagar todo o desenho?</strong>
+            <p class="rbs-mob-sub">Essa ação limpa a tela da TV inteira.</p>
+            <div class="rbs-modal-actions">
+                <button type="button" class="rbs-tool-btn" id="rbs-clear-cancel" style="height:44px;font-size:14px;">Cancelar</button>
+                <button type="button" class="rbs-mob-btn" id="rbs-clear-confirm" style="background:#FF795B;color:#fff;padding:10px;">Apagar</button>
             </div>
         </div>
     </div>
@@ -365,10 +680,14 @@
                 GROUP_LOBBY: document.getElementById('grp-view-lobby'),
                 GROUP_QUESTION: document.getElementById('grp-view-question'),
                 GROUP_ANSWERED: document.getElementById('grp-view-answered'),
-                GROUP_RESULTS: document.getElementById('grp-view-results')
+                GROUP_RESULTS: document.getElementById('grp-view-results'),
+                RABISCO_LOBBY: document.getElementById('grp-view-rbs-lobby'),
+                RABISCO_DRAW: document.getElementById('grp-view-rbs-draw'),
+                RABISCO_GUESS: document.getElementById('grp-view-rbs-guess')
             };
             const groupState = {
-                mode: 'NORMAL', // NORMAL | GROUP_LOBBY | GROUP_QUESTION | GROUP_ANSWERED | GROUP_RESULTS | GROUP_CLOSED
+                mode: 'NORMAL', // NORMAL | GROUP_LOBBY | GROUP_QUESTION | GROUP_ANSWERED | GROUP_RESULTS | RABISCO_LOBBY | RABISCO_DRAW | RABISCO_GUESS | GROUP_CLOSED
+                gameId: null,
                 sessionId: null,
                 closedSessions: new Set(),
                 lastHeartbeatAt: 0,
@@ -391,21 +710,269 @@
                 watchdogTimer: null
             };
 
-            function sendGroupMsg(obj) {
+            function sendGroupMsg(obj, qos = 1) {
                 if (client && client.isConnected() && isConnected && !forceClosed) {
                     try {
                         const message = new Paho.MQTT.Message('GRP_C2T:' + JSON.stringify(obj));
                         message.destinationName = topic;
-                        message.qos = 1;
+                        message.qos = qos;
                         client.send(message);
                     } catch (_) {}
                 }
             }
 
+            // --- MOTOR MÓVEL DO RABISCO (DESENHO + PALPITES) ---
+            const RBS_PALETTE = ['#1F2235', '#7655D9', '#32A8E8', '#48C995', '#FFC83D', '#FF795B', '#E84393', '#8D5524'];
+            const RBS_WIDTHS = [4, 10, 20];
+            const rbsState = {
+                roundNumber: 0,
+                secretWord: '',
+                isDrawer: false,
+                guessedCorrect: false,
+                roundEndsAtLocal: 0,
+                colorIdx: 0,
+                widthIdx: 1,
+                eraser: false,
+                strokes: [],
+                activeStroke: null,
+                pendingPts: [],
+                flushTimer: null,
+                strokeSeq: 0,
+                sentGuesses: new Set()
+            };
+
+            const rbsCanvas = document.getElementById('rbs-mob-canvas');
+            const rbsCtx = rbsCanvas ? rbsCanvas.getContext('2d') : null;
+
+            function rbsRenderCanvas() {
+                if (!rbsCtx || !rbsCanvas) return;
+                const w = rbsCanvas.width, h = rbsCanvas.height;
+                rbsCtx.fillStyle = '#FFFFFF';
+                rbsCtx.fillRect(0, 0, w, h);
+                for (let s = 0; s < rbsState.strokes.length; s++) {
+                    const st = rbsState.strokes[s];
+                    if (!st || !st.pts || st.pts.length < 2) continue;
+                    rbsCtx.save();
+                    rbsCtx.lineCap = 'round';
+                    rbsCtx.lineJoin = 'round';
+                    const isEr = st.c === -1;
+                    rbsCtx.strokeStyle = isEr ? '#FFFFFF' : (RBS_PALETTE[st.c] || '#1F2235');
+                    rbsCtx.fillStyle = rbsCtx.strokeStyle;
+                    const baseW = RBS_WIDTHS[st.w] || 10;
+                    rbsCtx.lineWidth = isEr ? baseW * 1.9 : baseW;
+                    if (st.pts.length === 2) {
+                        rbsCtx.beginPath();
+                        rbsCtx.arc((st.pts[0] / 1000) * w, (st.pts[1] / 1000) * h, rbsCtx.lineWidth * 0.5, 0, Math.PI * 2);
+                        rbsCtx.fill();
+                    } else {
+                        rbsCtx.beginPath();
+                        rbsCtx.moveTo((st.pts[0] / 1000) * w, (st.pts[1] / 1000) * h);
+                        for (let i = 2; i + 1 < st.pts.length; i += 2) {
+                            rbsCtx.lineTo((st.pts[i] / 1000) * w, (st.pts[i + 1] / 1000) * h);
+                        }
+                        rbsCtx.stroke();
+                    }
+                    rbsCtx.restore();
+                }
+            }
+
+            function rbsFlushPoints(isFinal = false) {
+                if (!rbsState.activeStroke || !groupState.sessionId) return;
+                if (rbsState.pendingPts.length >= 2) {
+                    const batch = rbsState.pendingPts.splice(0, rbsState.pendingPts.length);
+                    sendGroupMsg({
+                        type: 'DRAW_SEG',
+                        sessionId: groupState.sessionId,
+                        uid: currentUid,
+                        sid: rbsState.activeStroke.sid,
+                        c: rbsState.activeStroke.c,
+                        w: rbsState.activeStroke.w,
+                        pts: batch
+                    }, isFinal ? 1 : 0);
+                }
+                if (isFinal) {
+                    sendGroupMsg({
+                        type: 'DRAW_END',
+                        sessionId: groupState.sessionId,
+                        uid: currentUid,
+                        sid: rbsState.activeStroke.sid
+                    }, 1);
+                }
+            }
+
+            function rbsScheduleFlush() {
+                if (rbsState.flushTimer) return;
+                rbsState.flushTimer = setTimeout(() => {
+                    rbsState.flushTimer = null;
+                    rbsFlushPoints(false);
+                }, 50);
+            }
+
+            function rbsCanvasPoint(clientX, clientY) {
+                const rect = rbsCanvas.getBoundingClientRect();
+                const nx = Math.max(0, Math.min(1000, Math.round(((clientX - rect.left) / Math.max(1, rect.width)) * 1000)));
+                const ny = Math.max(0, Math.min(1000, Math.round(((clientY - rect.top) / Math.max(1, rect.height)) * 1000)));
+                return [nx, ny];
+            }
+
+            function rbsStartStroke(clientX, clientY) {
+                if (groupState.mode !== 'RABISCO_DRAW') return;
+                const [nx, ny] = rbsCanvasPoint(clientX, clientY);
+                rbsState.strokeSeq++;
+                const sid = 's_' + rbsState.roundNumber + '_' + rbsState.strokeSeq;
+                const st = { sid, c: rbsState.eraser ? -1 : rbsState.colorIdx, w: rbsState.widthIdx, pts: [nx, ny] };
+                rbsState.strokes.push(st);
+                rbsState.activeStroke = st;
+                rbsState.pendingPts = [nx, ny];
+                rbsRenderCanvas();
+                rbsScheduleFlush();
+            }
+
+            function rbsMoveStroke(clientX, clientY) {
+                if (!rbsState.activeStroke || groupState.mode !== 'RABISCO_DRAW') return;
+                const [nx, ny] = rbsCanvasPoint(clientX, clientY);
+                const pts = rbsState.activeStroke.pts;
+                const lx = pts[pts.length - 2], ly = pts[pts.length - 1];
+                if (Math.hypot(nx - lx, ny - ly) < 4) return;
+                pts.push(nx, ny);
+                rbsState.pendingPts.push(nx, ny);
+                rbsRenderCanvas();
+                rbsScheduleFlush();
+            }
+
+            function rbsEndStroke() {
+                if (!rbsState.activeStroke) return;
+                if (rbsState.flushTimer) { clearTimeout(rbsState.flushTimer); rbsState.flushTimer = null; }
+                rbsFlushPoints(true);
+                rbsState.activeStroke = null;
+                rbsState.pendingPts = [];
+            }
+
+            if (rbsCanvas) {
+                let activeDrawPointerId = null;
+                rbsCanvas.addEventListener('pointerdown', (e) => {
+                    if (groupState.mode !== 'RABISCO_DRAW') return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    activeDrawPointerId = e.pointerId;
+                    try { rbsCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+                    rbsStartStroke(e.clientX, e.clientY);
+                }, { passive: false });
+                rbsCanvas.addEventListener('pointermove', (e) => {
+                    if (activeDrawPointerId !== e.pointerId) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    rbsMoveStroke(e.clientX, e.clientY);
+                }, { passive: false });
+                const finishPointer = (e) => {
+                    if (activeDrawPointerId !== e.pointerId) return;
+                    e.preventDefault();
+                    activeDrawPointerId = null;
+                    rbsEndStroke();
+                };
+                rbsCanvas.addEventListener('pointerup', finishPointer, { passive: false });
+                rbsCanvas.addEventListener('pointercancel', finishPointer, { passive: false });
+                window.addEventListener('resize', () => { if (groupState.mode === 'RABISCO_DRAW') rbsRenderCanvas(); });
+                window.addEventListener('orientationchange', () => { setTimeout(() => { if (groupState.mode === 'RABISCO_DRAW') rbsRenderCanvas(); }, 150); });
+            }
+
+            const rbsColorsRow = document.getElementById('rbs-colors-row');
+            if (rbsColorsRow) {
+                RBS_PALETTE.forEach((hex, idx) => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'rbs-color-btn' + (idx === 0 ? ' active' : '');
+                    b.style.backgroundColor = hex;
+                    b.dataset.cidx = String(idx);
+                    b.addEventListener('click', () => {
+                        rbsState.colorIdx = idx;
+                        rbsState.eraser = false;
+                        rbsColorsRow.querySelectorAll('.rbs-color-btn').forEach(el => el.classList.toggle('active', Number(el.dataset.cidx) === idx));
+                        document.getElementById('rbs-eraser-btn').classList.remove('active');
+                        hapticSoft('action');
+                    });
+                    rbsColorsRow.appendChild(b);
+                });
+            }
+
+            document.querySelectorAll('.rbs-size-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    rbsState.widthIdx = Number(btn.dataset.w) || 0;
+                    document.querySelectorAll('.rbs-size-btn').forEach(el => el.classList.toggle('active', el === btn));
+                    hapticSoft('action');
+                });
+            });
+
+            document.getElementById('rbs-eraser-btn').addEventListener('click', () => {
+                rbsState.eraser = !rbsState.eraser;
+                document.getElementById('rbs-eraser-btn').classList.toggle('active', rbsState.eraser);
+                if (rbsState.eraser) {
+                    rbsColorsRow.querySelectorAll('.rbs-color-btn').forEach(el => el.classList.remove('active'));
+                } else {
+                    rbsColorsRow.querySelectorAll('.rbs-color-btn').forEach(el => el.classList.toggle('active', Number(el.dataset.cidx) === rbsState.colorIdx));
+                }
+                hapticSoft('action');
+            });
+
+            document.getElementById('rbs-undo-btn').addEventListener('click', () => {
+                if (groupState.mode !== 'RABISCO_DRAW' || rbsState.strokes.length === 0) return;
+                const removed = rbsState.strokes.pop();
+                rbsRenderCanvas();
+                sendGroupMsg({ type: 'DRAW_UNDO', sessionId: groupState.sessionId, uid: currentUid, sid: removed ? removed.sid : null }, 1);
+                hapticSoft('system');
+            });
+
+            const rbsClearModal = document.getElementById('rbs-clear-modal');
+            document.getElementById('rbs-clear-btn').addEventListener('click', () => {
+                if (groupState.mode !== 'RABISCO_DRAW') return;
+                rbsClearModal.classList.add('active');
+            });
+            document.getElementById('rbs-clear-cancel').addEventListener('click', () => {
+                rbsClearModal.classList.remove('active');
+            });
+            document.getElementById('rbs-clear-confirm').addEventListener('click', () => {
+                rbsClearModal.classList.remove('active');
+                rbsState.strokes = [];
+                rbsRenderCanvas();
+                sendGroupMsg({ type: 'DRAW_CLEAR', sessionId: groupState.sessionId, uid: currentUid }, 1);
+                hapticSoft('mode4');
+            });
+
+            document.getElementById('rbs-ready-btn').addEventListener('click', () => {
+                if (!groupState.sessionId) return;
+                groupState.isReady = !groupState.isReady;
+                groupState.readyLockUntil = Date.now() + 1800;
+                hapticSoft('mode4');
+                sendGroupMsg({ type: 'SET_READY', sessionId: groupState.sessionId, uid: currentUid, ready: groupState.isReady }, 1);
+                const btn = document.getElementById('rbs-ready-btn');
+                btn.classList.toggle('is-ready', groupState.isReady);
+                btn.innerText = groupState.isReady ? 'PRONTO ✓ (TOCAR P/ CANCELAR)' : 'ESTOU PRONTO!';
+            });
+
+            document.getElementById('rbs-guess-form').addEventListener('submit', (e) => {
+                e.preventDefault();
+                if (groupState.mode !== 'RABISCO_GUESS' || rbsState.guessedCorrect || !groupState.sessionId) return;
+                const input = document.getElementById('rbs-guess-input');
+                const text = (input.value || '').trim();
+                if (!text) return;
+                const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+                const fb = document.getElementById('rbs-guess-feedback');
+                if (rbsState.sentGuesses.has(norm)) {
+                    fb.classList.remove('ok');
+                    fb.innerText = 'Você já tentou essa palavra!';
+                    input.value = '';
+                    return;
+                }
+                rbsState.sentGuesses.add(norm);
+                sendGroupMsg({ type: 'GUESS', sessionId: groupState.sessionId, uid: currentUid, text }, 1);
+                input.value = '';
+                hapticSoft('action');
+            });
+
             function setGroupControllerMode(nextMode) {
                 groupState.mode = nextMode;
                 if (nextMode === 'NORMAL' || nextMode === 'GROUP_CLOSED') {
-                    groupOverlayEl.classList.remove('active');
+                    groupOverlayEl.classList.remove('active', 'rabisco-light', 'rabisco-drawing-lock');
                     Object.values(grpViews).forEach(v => v.classList.remove('active'));
                     groupState.mode = 'NORMAL';
                     setTimeout(updateHitboxes, 60);
@@ -413,6 +980,9 @@
                 }
                 releaseAllActiveCmds();
                 groupOverlayEl.classList.add('active');
+                const isRbsLight = (nextMode === 'RABISCO_LOBBY' || nextMode === 'RABISCO_DRAW' || nextMode === 'RABISCO_GUESS');
+                groupOverlayEl.classList.toggle('rabisco-light', isRbsLight);
+                groupOverlayEl.classList.toggle('rabisco-drawing-lock', nextMode === 'RABISCO_DRAW');
                 document.getElementById('grp-emoji').innerText = currentEmoji || '👽';
                 document.getElementById('grp-name').innerText = currentName || ('P' + playerId);
                 document.getElementById('grp-score').innerText = (groupState.myScore || 0) + ' PTS';
@@ -422,6 +992,13 @@
             function exitGroupMode(reason) {
                 if (groupState.sessionId) groupState.closedSessions.add(groupState.sessionId);
                 groupState.sessionId = null;
+                groupState.gameId = null;
+                rbsState.roundNumber = 0;
+                rbsState.secretWord = '';
+                rbsState.strokes = [];
+                rbsState.sentGuesses.clear();
+                rbsState.guessedCorrect = false;
+                if (rbsClearModal) rbsClearModal.classList.remove('active');
                 groupState.selectedCategories.clear();
                 groupState.isReady = false;
                 groupState.readyLockUntil = 0;
@@ -475,6 +1052,13 @@
                             if (timerEl) {
                                 timerEl.innerText = rem + 's';
                                 timerEl.classList.toggle('urgent', rem <= 5);
+                            }
+                        } else if ((groupState.mode === 'RABISCO_DRAW' || groupState.mode === 'RABISCO_GUESS') && rbsState.roundEndsAtLocal > 0) {
+                            const rem = Math.max(0, Math.ceil((rbsState.roundEndsAtLocal - now) / 1000));
+                            const tEl = document.getElementById(groupState.mode === 'RABISCO_DRAW' ? 'rbs-draw-timer' : 'rbs-guess-timer');
+                            if (tEl) {
+                                tEl.innerText = rem + 's';
+                                tEl.classList.toggle('urgent', rem <= 10);
                             }
                         } else if (groupState.mode === 'GROUP_RESULTS' && groupState.rematchEndsAtLocal > 0) {
                             const remSec = Math.max(0, Math.ceil((groupState.rematchEndsAtLocal - now) / 1000));
@@ -589,7 +1173,39 @@
                     return;
                 }
 
+                if (msg.type === 'RABISCO_SECRET') {
+                    if (!msg.sessionId || groupState.closedSessions.has(msg.sessionId)) return;
+                    groupState.gameId = 'rabisco';
+                    rbsState.secretWord = String(msg.word || '');
+                    const wordEl = document.getElementById('rbs-secret-word');
+                    if (wordEl) wordEl.innerText = rbsState.secretWord.toUpperCase();
+                    if (Array.isArray(msg.strokes)) {
+                        rbsState.strokes = msg.strokes.map(s => ({ sid: s.sid, c: s.c, w: s.w, pts: Array.isArray(s.pts) ? s.pts.slice() : [] }));
+                        rbsRenderCanvas();
+                    }
+                    return;
+                }
+
                 if (msg.type === 'GROUP_PLAYER_ACK' && msg.uid === currentUid) {
+                    if (msg.event === 'GUESS_WRONG') {
+                        const fb = document.getElementById('rbs-guess-feedback');
+                        if (fb) { fb.classList.remove('ok'); fb.innerText = '❌ Não é essa! Tente novamente.'; }
+                        return;
+                    } else if (msg.event === 'GUESS_DUPLICATE') {
+                        const fb = document.getElementById('rbs-guess-feedback');
+                        if (fb) { fb.classList.remove('ok'); fb.innerText = '🔁 Você já tentou essa palavra!'; }
+                        return;
+                    } else if (msg.event === 'GUESS_CORRECT') {
+                        rbsState.guessedCorrect = true;
+                        hapticSoft('mode4');
+                        const ord = msg.data?.order || 1;
+                        const pts = msg.data?.points || 40;
+                        document.getElementById('grp-answered-icon').innerText = '🎉';
+                        document.getElementById('grp-answered-title').innerText = `VOCÊ ACERTOU! (${ord}º LUGAR)`;
+                        document.getElementById('grp-answered-detail').innerText = `+${pts} pontos garantidos! Aguardando os demais...`;
+                        setGroupControllerMode('GROUP_ANSWERED');
+                        return;
+                    }
                     if (msg.event === 'SESSION_LOCKED') {
                         groupState.blockedReason = 'SESSION_LOCKED';
                         document.getElementById('grp-answered-icon').innerText = '🔒';
@@ -641,7 +1257,7 @@
                     const isKnownParticipant = !!(p.scores && Object.prototype.hasOwnProperty.call(p.scores, currentUid));
                     if (isKnownParticipant) {
                         groupState.blockedReason = null;
-                    } else if (msg.state !== 'GROUP_LOBBY' || groupState.blockedReason === 'SESSION_FULL') {
+                    } else if ((msg.state !== 'GROUP_LOBBY' && msg.state !== 'RABISCO_LOBBY') || groupState.blockedReason === 'SESSION_FULL') {
                         const isFull = groupState.blockedReason === 'SESSION_FULL';
                         document.getElementById('grp-answered-icon').innerText = isFull ? '🚫' : '🔒';
                         document.getElementById('grp-answered-title').innerText = isFull ? 'SALA CHEIA (12/12)' : 'PARTIDA EM ANDAMENTO';
@@ -649,6 +1265,136 @@
                             ? 'O limite máximo de 12 participantes foi atingido.'
                             : 'Aguarde a próxima rodada para entrar na sala.';
                         setGroupControllerMode('GROUP_ANSWERED');
+                        return;
+                    }
+
+                    if (msg.gameId === 'rabisco') {
+                        groupState.gameId = 'rabisco';
+                        if (msg.state === 'RABISCO_LOBBY') {
+                            const me = (p.players || []).find(pl => pl.uid === currentUid);
+                            if (me && (Date.now() >= groupState.readyLockUntil || !!me.ready === groupState.isReady)) {
+                                groupState.isReady = !!me.ready;
+                                if (!!me.ready === groupState.isReady) groupState.readyLockUntil = 0;
+                            }
+                            const totalP = (p.players || []).length;
+                            document.getElementById('rbs-lobby-hint').innerText = `Sala: ${totalP}/${p.maxPlayers || 12} jogadores (mín. ${p.minPlayers || 3})`;
+                            const rBtn = document.getElementById('rbs-ready-btn');
+                            rBtn.classList.toggle('is-ready', groupState.isReady);
+                            rBtn.innerText = groupState.isReady ? 'PRONTO ✓ (TOCAR P/ CANCELAR)' : 'ESTOU PRONTO!';
+                            setGroupControllerMode('RABISCO_LOBBY');
+                        } else if (msg.state === 'RABISCO_COUNTDOWN') {
+                            document.getElementById('grp-answered-icon').innerText = '✏️';
+                            document.getElementById('grp-answered-title').innerText = `COMEÇANDO EM ${p.seconds || 3}...`;
+                            document.getElementById('grp-answered-detail').innerText = 'Prepare-se! A ordem dos desenhistas foi sorteada.';
+                            setGroupControllerMode('GROUP_ANSWERED');
+                        } else if (msg.state === 'RABISCO_INTRO') {
+                            const amDrawer = p.drawerUid === currentUid;
+                            rbsState.isDrawer = amDrawer;
+                            rbsState.guessedCorrect = false;
+                            rbsState.sentGuesses.clear();
+                            if (rbsState.roundNumber !== p.roundNumber) {
+                                rbsState.roundNumber = p.roundNumber || 0;
+                                rbsState.strokes = [];
+                                const fbEl = document.getElementById('rbs-guess-feedback');
+                                if (fbEl) fbEl.innerText = '';
+                                rbsRenderCanvas();
+                            }
+                            document.getElementById('grp-answered-icon').innerText = amDrawer ? '🎨' : '👀';
+                            document.getElementById('grp-answered-title').innerText = amDrawer
+                                ? `SUA VEZ DE DESENHAR!`
+                                : `${p.drawerName || 'ALGUÉM'} VAI DESENHAR!`;
+                            document.getElementById('grp-answered-detail').innerText = amDrawer
+                                ? `Ciclo ${p.cycle}/3 (${p.difficultyLabel}) • Prepare seu traço!`
+                                : `Ciclo ${p.cycle}/3 (${p.difficultyLabel}) • Fique atento à TV!`;
+                            setGroupControllerMode('GROUP_ANSWERED');
+                        } else if (msg.state === 'RABISCO_DRAWING') {
+                            const amDrawer = p.drawerUid === currentUid;
+                            rbsState.isDrawer = amDrawer;
+                            rbsState.roundEndsAtLocal = Date.now() + Math.max(0, (p.remainingSec || 0) * 1000);
+                            if (rbsState.roundNumber !== p.roundNumber) {
+                                rbsState.roundNumber = p.roundNumber || 0;
+                                rbsState.guessedCorrect = false;
+                                rbsState.sentGuesses.clear();
+                                rbsState.strokes = [];
+                                const fbEl = document.getElementById('rbs-guess-feedback');
+                                if (fbEl) fbEl.innerText = '';
+                                rbsRenderCanvas();
+                            }
+                            if (amDrawer) {
+                                const wEl = document.getElementById('rbs-secret-word');
+                                if (wEl && rbsState.secretWord) wEl.innerText = rbsState.secretWord.toUpperCase();
+                                const tEl = document.getElementById('rbs-draw-timer');
+                                if (tEl) tEl.innerText = Math.max(0, Math.ceil(p.remainingSec || 0)) + 's';
+                                setGroupControllerMode('RABISCO_DRAW');
+                                rbsRenderCanvas();
+                            } else {
+                                const alreadyRight = rbsState.guessedCorrect || (Array.isArray(p.guessedUids) && p.guessedUids.includes(currentUid));
+                                if (alreadyRight) {
+                                    rbsState.guessedCorrect = true;
+                                    document.getElementById('grp-answered-icon').innerText = '🎉';
+                                    document.getElementById('grp-answered-title').innerText = 'VOCÊ JÁ ACERTOU!';
+                                    document.getElementById('grp-answered-detail').innerText = `${p.guessedCount || 1} de ${p.eligibleCount || 1} acertaram. Aguardando fim da rodada...`;
+                                    setGroupControllerMode('GROUP_ANSWERED');
+                                    return;
+                                }
+                                document.getElementById('rbs-guess-drawer').innerText = `${p.drawerEmoji || '🎨'} ${p.drawerName || 'Desenhista'} • Ciclo ${p.cycle}/3`;
+                                const gtEl = document.getElementById('rbs-guess-timer');
+                                if (gtEl) gtEl.innerText = Math.max(0, Math.ceil(p.remainingSec || 0)) + 's';
+                                const catChip = document.getElementById('rbs-guess-cat');
+                                if (p.categoryName) {
+                                    catChip.style.display = 'inline-block';
+                                    catChip.innerText = `${p.categoryIcon || '💡'} ${p.categoryName}`;
+                                } else {
+                                    catChip.style.display = 'none';
+                                }
+                                const slotsRow = document.getElementById('rbs-guess-slots');
+                                slotsRow.innerHTML = '';
+                                (p.maskedWord || []).forEach(item => {
+                                    const sp = document.createElement('span');
+                                    if (item.type === 'space') { sp.className = 'rbs-slot-gap'; }
+                                    else if (item.type === 'punct') { sp.innerText = item.char; sp.style.fontWeight = '800'; }
+                                    else { sp.className = 'rbs-slot'; sp.innerText = item.revealed ? item.char : ''; }
+                                    slotsRow.appendChild(sp);
+                                });
+                                document.getElementById('rbs-guess-count-hint').innerText = `${p.letterCount || 0} letras • ${p.guessedCount || 0}/${p.eligibleCount || 0} acertaram`;
+                                setGroupControllerMode('RABISCO_GUESS');
+                            }
+                        } else if (msg.state === 'RABISCO_REVEAL') {
+                            const rev = p.reveal || {};
+                            const myRes = rev.playerRoundPoints ? rev.playerRoundPoints[currentUid] : null;
+                            document.getElementById('grp-answered-icon').innerText = (myRes && myRes.points > 0) ? '🎉' : '🔎';
+                            document.getElementById('grp-answered-title').innerText = `ERA: ${(rev.word || '').toUpperCase()}`;
+                            document.getElementById('grp-answered-detail').innerText = myRes
+                                ? (myRes.points > 0 ? `Você ganhou +${myRes.points} PTS! Total: ${myRes.totalScore} PTS` : `Total acumulado: ${myRes.totalScore} PTS`)
+                                : 'Veja o resultado da rodada na TV!';
+                            setGroupControllerMode('GROUP_ANSWERED');
+                        } else if (msg.state === 'RABISCO_SCOREBOARD') {
+                            document.getElementById('grp-answered-icon').innerText = '📊';
+                            document.getElementById('grp-answered-title').innerText = 'PLACAR NA TV';
+                            document.getElementById('grp-answered-detail').innerText = p.nextDrawerName
+                                ? `Próximo a desenhar: ${p.nextDrawerEmoji || '🎨'} ${p.nextDrawerName}`
+                                : `Sua pontuação: ${groupState.myScore} PTS`;
+                            setGroupControllerMode('GROUP_ANSWERED');
+                        } else if (msg.state === 'RABISCO_RESULTS') {
+                            const me = (p.standings || []).find(s => s.uid === currentUid);
+                            const isArtist = p.bestArtist && p.bestArtist.uid === currentUid;
+                            if (me) {
+                                groupState.myScore = me.score;
+                                document.getElementById('grp-res-icon').innerText = me.rank === 1 ? '👑' : (isArtist ? '🎨' : (me.rank <= 3 ? '🏆' : '✏️'));
+                                document.getElementById('grp-res-title').innerText = me.rank === 1 ? 'VOCÊ É O CAMPEÃO!' : `${me.rank}º LUGAR!`;
+                                document.getElementById('grp-res-stats').innerText = `${me.score} PTS • ${me.wordsGuessed} acertos • ${me.roundsDrawn} desenhos` + (isArtist ? ' • 🎨 Artista da Partida!' : '');
+                            }
+                            const remSec = Math.max(0, Math.ceil(p.rematchRemainingSec || 0));
+                            const votes = p.rematchConfirmedCount || 0;
+                            const total = p.rematchTotalCount || 0;
+                            groupState.rematchEndsAtLocal = Date.now() + Math.max(0, (p.rematchRemainingSec || 0) * 1000);
+                            groupState.rematchVotesCount = votes;
+                            groupState.rematchTotalCount = total;
+                            document.getElementById('grp-rematch-status').innerText = groupState.rematchVoted === true
+                                ? `Revanche confirmada (${votes}/${total}) • ${remSec}s`
+                                : `Quer revanche? (${votes}/${total} confirmados) • ${remSec}s`;
+                            setGroupControllerMode('GROUP_RESULTS');
+                        }
                         return;
                     }
 
@@ -983,7 +1729,7 @@
                     useSSL: true, timeout: 8, keepAliveInterval: 15, cleanSession: true, willMessage: willMessage,
                     onSuccess: () => {
                         if (forceClosed) { try { client.disconnect(); } catch (_) {} return; }
-                        reconnectDelay = 2000; client.subscribe(topic); 
+                        reconnectDelay = 2000; client.subscribe(topic); client.subscribe(topic + "/p/" + currentUid.replace(/[+#/\s]/g, '')); 
                         document.getElementById('status').innerText = "Conectado (Nuvem MQTT)"; document.getElementById('status').style.color = "#2ecc71";
                         sendHandshakeToTV();
                         if (!isGroupUrlMode) {
