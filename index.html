@@ -274,13 +274,22 @@
             max-width: 100%;
             max-height: 100%;
             aspect-ratio: 16 / 10;
-            width: 100%;
+            width: auto;
+            height: auto;
             background: #FFFFFF;
             border: 3px solid #1F2235;
             border-radius: 14px;
             box-shadow: 0 4px 0 #1F2235;
             touch-action: none;
             display: block;
+        }
+        @media (max-height: 500px) {
+            #group-overlay.rabisco-drawing-lock .grp-header { display: none; }
+            .rbs-secret-bar { padding: 4px 10px; }
+            .rbs-secret-word { font-size: 15px; }
+            .rbs-toolbar { padding: 4px 6px; gap: 4px; }
+            .rbs-color-btn { width: 22px; height: 22px; }
+            .rbs-tool-btn { height: 28px; font-size: 11px; padding: 0 7px; }
         }
         .rbs-toolbar {
             display: flex;
@@ -355,7 +364,7 @@
         .rbs-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
         /* Guesser screen */
-        #grp-view-rbs-guess { width: 100%; max-width: 440px; margin: auto; }
+        #grp-view-rbs-guess { width: 100%; max-width: 440px; margin: 0 auto; justify-content: flex-start; padding-top: 6px; }
         .rbs-guess-meta {
             display: flex;
             align-items: center;
@@ -727,6 +736,7 @@
             const rbsState = {
                 roundNumber: 0,
                 secretWord: '',
+                secretRoundNumber: 0,
                 isDrawer: false,
                 guessedCorrect: false,
                 roundEndsAtLocal: 0,
@@ -815,16 +825,40 @@
                 return [nx, ny];
             }
 
+            function rbsDrawSegment(colorIdx, widthIdx, x1, y1, x2, y2) {
+                if (!rbsCtx || !rbsCanvas) return;
+                const w = rbsCanvas.width, h = rbsCanvas.height;
+                const isEr = colorIdx === -1;
+                const baseW = RBS_WIDTHS[widthIdx] || 10;
+                rbsCtx.save();
+                rbsCtx.lineCap = 'round';
+                rbsCtx.lineJoin = 'round';
+                rbsCtx.strokeStyle = isEr ? '#FFFFFF' : (RBS_PALETTE[colorIdx] || '#1F2235');
+                rbsCtx.fillStyle = rbsCtx.strokeStyle;
+                rbsCtx.lineWidth = isEr ? baseW * 1.9 : baseW;
+                if (x2 === null || y2 === null) {
+                    rbsCtx.beginPath();
+                    rbsCtx.arc((x1 / 1000) * w, (y1 / 1000) * h, rbsCtx.lineWidth * 0.5, 0, Math.PI * 2);
+                    rbsCtx.fill();
+                } else {
+                    rbsCtx.beginPath();
+                    rbsCtx.moveTo((x1 / 1000) * w, (y1 / 1000) * h);
+                    rbsCtx.lineTo((x2 / 1000) * w, (y2 / 1000) * h);
+                    rbsCtx.stroke();
+                }
+                rbsCtx.restore();
+            }
+
             function rbsStartStroke(clientX, clientY) {
                 if (groupState.mode !== 'RABISCO_DRAW') return;
                 const [nx, ny] = rbsCanvasPoint(clientX, clientY);
                 rbsState.strokeSeq++;
-                const sid = 's_' + rbsState.roundNumber + '_' + rbsState.strokeSeq;
+                const sid = 's_' + rbsState.roundNumber + '_' + Date.now().toString(36) + '_' + rbsState.strokeSeq;
                 const st = { sid, c: rbsState.eraser ? -1 : rbsState.colorIdx, w: rbsState.widthIdx, pts: [nx, ny] };
                 rbsState.strokes.push(st);
                 rbsState.activeStroke = st;
                 rbsState.pendingPts = [nx, ny];
-                rbsRenderCanvas();
+                rbsDrawSegment(st.c, st.w, nx, ny, null, null);
                 rbsScheduleFlush();
             }
 
@@ -836,7 +870,7 @@
                 if (Math.hypot(nx - lx, ny - ly) < 4) return;
                 pts.push(nx, ny);
                 rbsState.pendingPts.push(nx, ny);
-                rbsRenderCanvas();
+                rbsDrawSegment(rbsState.activeStroke.c, rbsState.activeStroke.w, lx, ly, nx, ny);
                 rbsScheduleFlush();
             }
 
@@ -955,17 +989,18 @@
                 const input = document.getElementById('rbs-guess-input');
                 const text = (input.value || '').trim();
                 if (!text) return;
-                const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+                const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
                 const fb = document.getElementById('rbs-guess-feedback');
                 if (rbsState.sentGuesses.has(norm)) {
                     fb.classList.remove('ok');
                     fb.innerText = 'Você já tentou essa palavra!';
                     input.value = '';
+                    try { input.focus(); } catch (_) {}
                     return;
                 }
-                rbsState.sentGuesses.add(norm);
                 sendGroupMsg({ type: 'GUESS', sessionId: groupState.sessionId, uid: currentUid, text }, 1);
                 input.value = '';
+                try { input.focus(); } catch (_) {}
                 hapticSoft('action');
             });
 
@@ -995,6 +1030,7 @@
                 groupState.gameId = null;
                 rbsState.roundNumber = 0;
                 rbsState.secretWord = '';
+                rbsState.secretRoundNumber = 0;
                 rbsState.strokes = [];
                 rbsState.sentGuesses.clear();
                 rbsState.guessedCorrect = false;
@@ -1177,10 +1213,12 @@
                     if (!msg.sessionId || groupState.closedSessions.has(msg.sessionId)) return;
                     groupState.gameId = 'rabisco';
                     rbsState.secretWord = String(msg.word || '');
+                    rbsState.secretRoundNumber = Number(msg.roundNumber) || rbsState.roundNumber;
                     const wordEl = document.getElementById('rbs-secret-word');
                     if (wordEl) wordEl.innerText = rbsState.secretWord.toUpperCase();
                     if (Array.isArray(msg.strokes)) {
                         rbsState.strokes = msg.strokes.map(s => ({ sid: s.sid, c: s.c, w: s.w, pts: Array.isArray(s.pts) ? s.pts.slice() : [] }));
+                        rbsState.strokeSeq = Math.max(rbsState.strokeSeq, rbsState.strokes.length + 10);
                         rbsRenderCanvas();
                     }
                     return;
@@ -1188,6 +1226,7 @@
 
                 if (msg.type === 'GROUP_PLAYER_ACK' && msg.uid === currentUid) {
                     if (msg.event === 'GUESS_WRONG') {
+                        if (msg.data && msg.data.normalized) rbsState.sentGuesses.add(msg.data.normalized);
                         const fb = document.getElementById('rbs-guess-feedback');
                         if (fb) { fb.classList.remove('ok'); fb.innerText = '❌ Não é essa! Tente novamente.'; }
                         return;
@@ -1295,9 +1334,17 @@
                             if (rbsState.roundNumber !== p.roundNumber) {
                                 rbsState.roundNumber = p.roundNumber || 0;
                                 rbsState.strokes = [];
+                                if (rbsState.secretRoundNumber !== rbsState.roundNumber) {
+                                    rbsState.secretWord = '';
+                                    const wEl = document.getElementById('rbs-secret-word');
+                                    if (wEl) wEl.innerText = 'CARREGANDO...';
+                                }
                                 const fbEl = document.getElementById('rbs-guess-feedback');
                                 if (fbEl) fbEl.innerText = '';
                                 rbsRenderCanvas();
+                            }
+                            if (amDrawer && rbsState.secretRoundNumber !== rbsState.roundNumber) {
+                                sendGroupMsg({ type: 'REQUEST_SECRET', sessionId: groupState.sessionId, uid: currentUid }, 1);
                             }
                             document.getElementById('grp-answered-icon').innerText = amDrawer ? '🎨' : '👀';
                             document.getElementById('grp-answered-title').innerText = amDrawer
@@ -1316,17 +1363,28 @@
                                 rbsState.guessedCorrect = false;
                                 rbsState.sentGuesses.clear();
                                 rbsState.strokes = [];
+                                if (rbsState.secretRoundNumber !== rbsState.roundNumber) {
+                                    rbsState.secretWord = '';
+                                    const wEl = document.getElementById('rbs-secret-word');
+                                    if (wEl) wEl.innerText = 'CARREGANDO...';
+                                }
                                 const fbEl = document.getElementById('rbs-guess-feedback');
                                 if (fbEl) fbEl.innerText = '';
                                 rbsRenderCanvas();
                             }
                             if (amDrawer) {
                                 const wEl = document.getElementById('rbs-secret-word');
-                                if (wEl && rbsState.secretWord) wEl.innerText = rbsState.secretWord.toUpperCase();
+                                if (rbsState.secretRoundNumber === rbsState.roundNumber && rbsState.secretWord) {
+                                    if (wEl) wEl.innerText = rbsState.secretWord.toUpperCase();
+                                } else {
+                                    if (wEl) wEl.innerText = 'CARREGANDO...';
+                                    sendGroupMsg({ type: 'REQUEST_SECRET', sessionId: groupState.sessionId, uid: currentUid }, 1);
+                                }
                                 const tEl = document.getElementById('rbs-draw-timer');
                                 if (tEl) tEl.innerText = Math.max(0, Math.ceil(p.remainingSec || 0)) + 's';
+                                const wasDrawing = groupState.mode === 'RABISCO_DRAW';
                                 setGroupControllerMode('RABISCO_DRAW');
-                                rbsRenderCanvas();
+                                if (!wasDrawing) rbsRenderCanvas();
                             } else {
                                 const alreadyRight = rbsState.guessedCorrect || (Array.isArray(p.guessedUids) && p.guessedUids.includes(currentUid));
                                 if (alreadyRight) {
