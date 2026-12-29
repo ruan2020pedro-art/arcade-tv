@@ -2058,13 +2058,14 @@
                     // Perfil individual aprendido na calibração e compartilhado integralmente com o gameplay
                     jumpProfile: {
                         calibrated: false,
-                        learnedLift: 0.13,
-                        learnedVel: 0.92,
-                        liftThreshold: 0.088,
-                        velThreshold: 0.56
+                        learnedLift: 0.11,
+                        learnedVel: 0.72,
+                        liftThreshold: 0.068,
+                        velThreshold: 0.42
                     },
                     curJumpPeakLift: 0,
                     curJumpPeakVel: 0,
+                    lastDuckHoldAt: 0,
                     // Máquina de estados de salto: NEUTRAL | PREPARING | ASCENDING | AIRBORNE | LANDING | COOLDOWN
                     jumpState: 'NEUTRAL',
                     jumpPrepSince: 0,
@@ -2128,10 +2129,10 @@
                     tr.curJumpPeakVel = 0;
                     tr.jumpProfile = {
                         calibrated: false,
-                        learnedLift: 0.13,
-                        learnedVel: 0.92,
-                        liftThreshold: 0.088,
-                        velThreshold: 0.56
+                        learnedLift: 0.11,
+                        learnedVel: 0.72,
+                        liftThreshold: 0.068,
+                        velThreshold: 0.42
                     };
                 });
                 updateCalBarUI();
@@ -2452,22 +2453,21 @@
 
             function clampVal(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-            // Aplica aprendizado controlado da amplitude/velocidade natural do salto do próprio jogador
+            // Aplica aprendizado controlado da amplitude/velocidade natural do salto do próprio jogador (bem sensível e confortável!)
             function applyLearnedJumpProfile(tr, peakLift, peakVel, isInitialCal) {
                 const jp = tr.jumpProfile;
-                if (peakLift < 0.072 || peakVel < 0.50) return false;
+                if (peakLift < 0.055 || peakVel < 0.36) return false;
                 if (isInitialCal || !jp.calibrated) {
                     jp.learnedLift = peakLift;
                     jp.learnedVel = peakVel;
                     jp.calibrated = true;
                 } else {
-                    // Adaptação controlada: acompanha variações naturais sem jamais deixar ruído derrubar o limiar
                     jp.learnedLift = jp.learnedLift * 0.85 + peakLift * 0.15;
                     jp.learnedVel = jp.learnedVel * 0.85 + peakVel * 0.15;
                 }
-                // Reconhece saltos iguais ou ligeiramente menores (~65%) que o salto confortável calibrado, dentro de faixa segura anti-ruído
-                jp.liftThreshold = Number(clampVal(jp.learnedLift * 0.65, 0.072, 0.130).toFixed(3));
-                jp.velThreshold = Number(clampVal(jp.learnedVel * 0.62, 0.48, 0.82).toFixed(2));
+                // Limiar confortável (~55% do salto calibrado, faixa responsiva [0.054, 0.095] e vel [0.36, 0.58])
+                jp.liftThreshold = Number(clampVal(jp.learnedLift * 0.55, 0.054, 0.095).toFixed(3));
+                jp.velThreshold = Number(clampVal(jp.learnedVel * 0.52, 0.36, 0.58).toFixed(2));
                 return true;
             }
 
@@ -2563,10 +2563,10 @@
                 const liftTh = jp.liftThreshold;
                 const velTh = kneeAssist ? (jp.velThreshold * 0.88) : jp.velThreshold;
 
-                const symmetricShouldersUp = Math.min(lShLift, rShLift) >= (liftTh * 0.52) && Math.abs(lShLift - rShLift) <= 0.22;
-                const headFollowsShoulders = noseLift >= (liftTh * 0.78) && rawNoseLift >= (liftTh * 0.68) && noseLift >= (shoulderLift * 0.58);
-                const bodyElevated = bodyLift >= liftTh && rawBodyLift >= (liftTh * 0.84);
-                const hipsCoherent = !d.hipsVisible || (hipLift >= (liftTh * 0.62) && rawHipLift >= (liftTh * 0.52));
+                const symmetricShouldersUp = Math.min(lShLift, rShLift) >= (liftTh * 0.45) && Math.abs(lShLift - rShLift) <= 0.24;
+                const headFollowsShoulders = noseLift >= (liftTh * 0.72) && rawNoseLift >= (liftTh * 0.64) && noseLift >= (shoulderLift * 0.55);
+                const bodyElevated = bodyLift >= liftTh && rawBodyLift >= (liftTh * 0.80);
+                const hipsCoherent = !d.hipsVisible || (hipLift >= (liftTh * 0.52) && rawHipLift >= (liftTh * 0.44));
 
                 const wholeBodyJumpPose = d.confidence >= 0.48 &&
                     bodyElevated &&
@@ -2606,7 +2606,7 @@
                         tr.curJumpPeakLift = 0;
                         tr.curJumpPeakVel = 0;
                         tr.jumpState = 'COOLDOWN';
-                        tr.jumpCooldownUntil = nowMs + 220;
+                        tr.jumpCooldownUntil = nowMs + 140;
                     }
                 } else if (tr.jumpState === 'AIRBORNE') {
                     if (bodyLift > tr.curJumpPeakLift) tr.curJumpPeakLift = bodyLift;
@@ -2674,33 +2674,37 @@
                     motionState.jumpDiag.state = tr.jumpState;
                 }
 
-                // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (funciona com tronco superior: cabeça + ambos os ombros descem simetricamente)
-                const symmetricShouldersDown = Math.min(lShDrop, rShDrop) >= 0.14 && Math.abs(lShDrop - rShDrop) <= 0.20;
-                const duckPose = d.confidence >= 0.48 &&
-                    shoulderDrop >= 0.22 &&
-                    noseDrop >= 0.20 &&
-                    rawShoulderDrop >= 0.19 &&
-                    rawNoseDrop >= 0.17 &&
-                    symmetricShouldersDown &&
-                    Math.abs(lateralNorm) < 0.38;
-                const duckPrep = d.confidence >= 0.48 &&
-                    downVel >= 0.85 &&
-                    shoulderDrop >= 0.11 &&
-                    noseDrop >= 0.10 &&
-                    Math.abs(lShDrop - rShDrop) <= 0.20;
+                // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (sensível para passar por cavaletes com conforto + mantém abaixado enquanto você continuar agachado!)
+                const symmetricShouldersDown = Math.min(lShDrop, rShDrop) >= 0.095 && Math.abs(lShDrop - rShDrop) <= 0.22;
+                const duckPose = d.confidence >= 0.46 &&
+                    shoulderDrop >= 0.135 &&
+                    noseDrop >= 0.125 &&
+                    rawShoulderDrop >= 0.115 &&
+                    rawNoseDrop >= 0.105 &&
+                    symmetricShouldersDown;
+                const duckPrep = d.confidence >= 0.46 &&
+                    downVel >= 0.60 &&
+                    shoulderDrop >= 0.07 &&
+                    noseDrop >= 0.065 &&
+                    Math.abs(lShDrop - rShDrop) <= 0.22;
 
                 if (tr.duckState === 'COOLDOWN') {
-                    if (nowMs >= tr.duckCooldownUntil && shoulderDrop < 0.11) tr.duckState = 'NEUTRAL';
+                    if (nowMs >= tr.duckCooldownUntil && shoulderDrop < 0.085) tr.duckState = 'NEUTRAL';
                 } else if (tr.duckState === 'DUCKING') {
-                    if (shoulderDrop < 0.11) {
+                    if (shoulderDrop < 0.085) {
                         tr.duckState = 'COOLDOWN';
-                        tr.duckCooldownUntil = nowMs + 260;
+                        tr.duckCooldownUntil = nowMs + 180;
+                        emitted.push('DUCK_END');
+                    } else if (nowMs - (tr.lastDuckHoldAt || 0) >= 240) {
+                        tr.lastDuckHoldAt = nowMs;
+                        emitted.push('DUCK_HOLD');
                     }
                 } else if (tr.duckState === 'PREPARING') {
                     if (duckPose) {
                         tr.duckState = 'DUCKING';
+                        tr.lastDuckHoldAt = nowMs;
                         emitted.push('DUCK');
-                    } else if (nowMs - tr.duckPrepSince > 260) {
+                    } else if (nowMs - tr.duckPrepSince > 240) {
                         motionState.falseTriggersBlocked++;
                         tr.duckState = 'NEUTRAL';
                     }
@@ -2713,19 +2717,23 @@
                     }
                 }
 
-                // 3) DESVIO LATERAL NATURAL (zona neutra ±0.17, ativação ±0.35 com coerência raw ±0.31)
-                const wantDir = (lateralNorm <= -0.35 && rawLateralNorm <= -0.31) ? 'LEFT'
-                    : ((lateralNorm >= 0.35 && rawLateralNorm >= 0.31) ? 'RIGHT' : null);
-                if (Math.abs(lateralNorm) < 0.17) {
-                    tr.laneState = 'NEUTRAL';
+                // 3) MAPEAMENTO DIRETO DE 3 ZONAS (ESQUERDA / MEIO / DIREITA) — voltar da direita/esquerda pro meio move IMEDIATAMENTE para a faixa central!
+                const wantDir = (lateralNorm <= -0.25 && rawLateralNorm <= -0.22) ? 'LEFT'
+                    : ((lateralNorm >= 0.25 && rawLateralNorm >= 0.22) ? 'RIGHT' : null);
+                const isCenterZone = Math.abs(lateralNorm) <= 0.14 && Math.abs(rawLateralNorm) <= 0.17;
+
+                if (isCenterZone) {
+                    if (tr.laneState !== 'NEUTRAL') {
+                        tr.laneState = 'NEUTRAL';
+                        emitted.push('LANE_CENTER');
+                    }
                     tr.laneConfirmDir = null;
                     tr.laneConfirmFrames = 0;
-                } else if (wantDir && tr.laneState !== wantDir && nowMs >= tr.laneCooldownUntil && d.confidence >= 0.48) {
+                } else if (wantDir && tr.laneState !== wantDir && d.confidence >= 0.45) {
                     if (tr.laneConfirmDir === wantDir) {
                         tr.laneConfirmFrames++;
                         if (tr.laneConfirmFrames >= 2) {
                             tr.laneState = wantDir;
-                            tr.laneCooldownUntil = nowMs + 250;
                             tr.laneConfirmFrames = 0;
                             emitted.push(wantDir);
                         }
@@ -2734,7 +2742,6 @@
                         tr.laneConfirmFrames = 1;
                     }
                 } else if (!wantDir && tr.laneConfirmFrames > 0) {
-                    motionState.falseTriggersBlocked++;
                     tr.laneConfirmDir = null;
                     tr.laneConfirmFrames = 0;
                 }
@@ -2842,10 +2849,12 @@
                                     motionState.poseToSendMs = Number(Math.max(0.1, sendPerf - (detectEndPerfMs || sendPerf)).toFixed(1));
                                     const sentTs = Date.now();
                                     if (mv === 'JUMP' && tr.id === 1) motionState.jumpDiag.sentAt = sentTs;
+                                    // Durante o gameplay usa mapeamento direto de faixa (Esq/Meio/Dir) para voltar ao centro instantaneamente!
+                                    const wireMove = mv === 'LEFT' ? 'LANE_LEFT' : (mv === 'RIGHT' ? 'LANE_RIGHT' : mv);
                                     sendMotionMsg({
                                         type: 'MOTION_EVENT',
                                         playerId: tr.id,
-                                        movement: mv,
+                                        movement: wireMove,
                                         confidence: Number(tr.confidence.toFixed(2)),
                                         timestamp: sentTs,
                                         seq: motionState.eventSeq,
