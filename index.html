@@ -503,6 +503,39 @@
             color: #161412;
         }
         .mot-btn.secondary { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+        .mot-btn.danger { background: #ef4444; color: #ffffff; }
+        .mot-diag-panel {
+            display: none;
+            background: rgba(6, 16, 24, 0.94);
+            border: 1.5px solid rgba(94, 234, 212, 0.4);
+            border-radius: 12px;
+            padding: 8px 10px;
+            font-size: 11px;
+            line-height: 1.5;
+            display: none;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 4px 10px;
+            color: #cbd5e1;
+        }
+        .mot-diag-panel.active { display: grid; }
+        .mot-diag-panel strong { color: #5eead4; }
+        .mot-cal-bar {
+            display: flex;
+            gap: 5px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        .mot-cal-step {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #94a3b8;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .mot-cal-step.active { background: rgba(255, 209, 102, 0.2); border-color: #FFD166; color: #fff3c4; }
+        .mot-cal-step.done { background: rgba(72, 201, 149, 0.22); border-color: #48C995; color: #d1fae5; }
     </style>
 </head>
 <body>
@@ -651,20 +684,43 @@
         <div class="mot-header">
             <div>
                 <div class="mot-title">📷 FUGA EXTREMA</div>
-                <div id="mot-engine-badge" class="mot-badge">Processamento 100% local</div>
+                <div id="mot-engine-badge" class="mot-badge">Câmera: Desativada • Modelo: Não iniciado</div>
             </div>
-            <button type="button" id="mot-close-btn" class="grp-exit-btn">Sair</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+                <button type="button" id="mot-diag-toggle" class="grp-exit-btn" style="background:rgba(50,168,232,0.22);border-color:#32A8E8;color:#bae6fd;">📊 Diag</button>
+                <button type="button" id="mot-close-btn" class="grp-exit-btn">Sair</button>
+            </div>
         </div>
         <div class="mot-stage">
             <video id="mot-video" playsinline muted autoplay></video>
             <canvas id="mot-debug-canvas"></canvas>
         </div>
+        <div id="mot-cal-bar" class="mot-cal-bar">
+            <span class="mot-cal-step" data-step="0">1. Em pé</span>
+            <span class="mot-cal-step" data-step="1">2. Esquerda</span>
+            <span class="mot-cal-step" data-step="2">3. Direita</span>
+            <span class="mot-cal-step" data-step="3">4. Agachar</span>
+            <span class="mot-cal-step" data-step="4">5. Pular</span>
+        </div>
         <div id="mot-guidance" class="mot-guidance">
             Toque em "Ativar Câmera" para iniciar o reconhecimento corporal. Nenhuma imagem é gravada ou enviada.
         </div>
+        <div id="mot-diag-panel" class="mot-diag-panel">
+            <div>Câmera: <strong id="diag-cam">DESATIVADA</strong></div>
+            <div>Resolução: <strong id="diag-res">0x0</strong></div>
+            <div>FPS Câmera: <strong id="diag-cam-fps">0</strong></div>
+            <div>Modelo Pose: <strong id="diag-model">NAO_INICIADO</strong></div>
+            <div>Corpos: <strong id="diag-bodies">0</strong></div>
+            <div>Confiança: <strong id="diag-conf">0%</strong></div>
+            <div>FPS Proc: <strong id="diag-proc-fps">0</strong></div>
+            <div>Último Mov: <strong id="diag-last-move">-</strong></div>
+            <div>Falsos bloq.: <strong id="diag-false">0</strong></div>
+            <div>TV Link: <strong id="diag-tv">OFFLINE</strong></div>
+        </div>
         <div class="mot-controls-row">
             <button type="button" id="mot-start-cam-btn" class="mot-btn">📷 ATIVAR CÂMERA</button>
-            <button type="button" id="mot-flip-cam-btn" class="mot-btn secondary">🔄 Trocar Câmera</button>
+            <button type="button" id="mot-recal-btn" class="mot-btn secondary">🔁 Calibrar</button>
+            <button type="button" id="mot-flip-cam-btn" class="mot-btn secondary">🔄 Câmera</button>
         </div>
     </div>
 
@@ -1765,7 +1821,7 @@
                 }
             }
 
-            // --- MOTOR DE RECONHECIMENTO CORPORAL (FUGA EXTREMA — 1 CÂMERA ATÉ 3 JOGADORES) ---
+            // --- MOTOR DE RECONHECIMENTO CORPORAL REAL (MEDIAPIPE POSE LANDMARKER + ESQUELETO + MÁQUINA DE ESTADOS) ---
             const motionOverlayEl = document.getElementById('motion-overlay');
             const motVideo = document.getElementById('mot-video');
             const motDebugCanvas = document.getElementById('mot-debug-canvas');
@@ -1775,21 +1831,53 @@
             motProcCanvas.height = 120;
             const motProcCtx = motProcCanvas.getContext('2d', { willReadFrequently: true });
 
+            // Conexões anatômicas do esqueleto humano (MediaPipe Pose 33 landmarks)
+            const POSE_CONNECTIONS = [
+                [0, 7], [0, 8], [7, 8],             // Cabeça
+                [11, 12], [11, 23], [12, 24], [23, 24], // Tronco
+                [11, 13], [13, 15],                 // Braço esquerdo
+                [12, 14], [14, 16],                 // Braço direito
+                [23, 25], [25, 27],                 // Perna esquerda
+                [24, 26], [26, 28]                  // Perna direita
+            ];
+            const POSE_KEYPOINTS = [0, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+
             const motionState = {
                 active: isMotionUrlMode,
+                isStartingCamera: false,
+                cameraAuthorized: false,
                 cameraRunning: false,
+                recognitionActive: false,
+                cameraStatus: 'DESATIVADA',      // DESATIVADA | SOLICITANDO_PERMISSAO | INICIALIZANDO_CAMERA | CAMERA_ATIVA | ERRO | RECONECTANDO
+                modelStatus: 'NAO_INICIADO',     // NAO_INICIADO | INICIALIZANDO_RECONHECIMENTO | RECONHECENDO | ERRO
+                errorMessage: '',
                 facingMode: 'user',
                 stream: null,
                 targetPlayers: 1,
                 phase: 'PAIRING',
-                engineType: 'cv_local',
                 poseLandmarker: null,
-                prevGray: null,
+                modelLoadingPromise: null,
                 rafId: null,
                 pingTimer: null,
+                lastVideoTime: -1,
                 lastCalSentAt: 0,
                 lastTrackSentAt: 0,
-                tracks: [] // [{ id, x, y, baseX, baseY, smoothX, smoothY, laneDir, lastActionAt, missed, confidence, ready }]
+                lastDiagUpdateAt: 0,
+                eventSeq: 0,
+                // Telemetria real para painel de diagnóstico
+                camFrames: 0,
+                procFrames: 0,
+                fpsWindowStart: performance.now(),
+                camFps: 0,
+                procFps: 0,
+                detectedBodies: 0,
+                avgConfidence: 0,
+                lastMovement: '-',
+                falseTriggersBlocked: 0,
+                // Calibração guiada em 5 etapas (0: Em pé, 1: Esquerda, 2: Direita, 3: Agachar, 4: Pular, 5: Concluída)
+                calStep: 0,
+                calStandFrames: 0,
+                tracks: []
             };
 
             function sendMotionMsg(obj, qos = 0) {
@@ -1807,49 +1895,176 @@
                 }
             }
 
+            function publishMotionStatus() {
+                const badge = document.getElementById('mot-engine-badge');
+                if (badge) {
+                    badge.innerText = `Câmera: ${motionState.cameraStatus} • Modelo: ${motionState.modelStatus}`;
+                }
+                sendMotionMsg({
+                    type: 'MOTION_STATUS',
+                    uid: currentUid,
+                    cameraAuthorized: motionState.cameraAuthorized,
+                    cameraRunning: motionState.cameraRunning,
+                    recognitionActive: motionState.recognitionActive,
+                    cameraStatus: motionState.cameraStatus,
+                    modelStatus: motionState.modelStatus,
+                    errorMessage: motionState.errorMessage,
+                    ts: Date.now()
+                }, 1);
+            }
+
+            function updateCalBarUI() {
+                document.querySelectorAll('#mot-cal-bar .mot-cal-step').forEach(el => {
+                    const step = Number(el.dataset.step);
+                    el.classList.toggle('done', step < motionState.calStep);
+                    el.classList.toggle('active', step === motionState.calStep);
+                });
+            }
+
+            function createTrack(id, count) {
+                const expectedX = id / (count + 1);
+                return {
+                    id,
+                    smoothX: expectedX,
+                    smoothHipY: 0.58,
+                    smoothShoulderY: 0.36,
+                    smoothKneeY: 0.76,
+                    smoothNoseY: 0.22,
+                    prevHipY: 0.58,
+                    baseCenterX: expectedX,
+                    baseHipY: 0.58,
+                    baseShoulderY: 0.36,
+                    baseKneeY: 0.76,
+                    baseNoseY: 0.22,
+                    torsoHeight: 0.22,
+                    shoulderWidth: 0.16,
+                    calibrated: false,
+                    // Máquina de estados de salto: NEUTRAL | PREPARING | JUMPING | AIRBORNE | LANDING | COOLDOWN
+                    jumpState: 'NEUTRAL',
+                    jumpConfirmFrames: 0,
+                    jumpCooldownUntil: 0,
+                    // Máquina de estados de agachamento: NEUTRAL | PREPARING | DUCKING | COOLDOWN
+                    duckState: 'NEUTRAL',
+                    duckConfirmFrames: 0,
+                    duckCooldownUntil: 0,
+                    // Máquina de estados de faixa: NEUTRAL | LEFT | RIGHT
+                    laneState: 'NEUTRAL',
+                    laneConfirmDir: null,
+                    laneConfirmFrames: 0,
+                    laneCooldownUntil: 0,
+                    // Braços levantados (Especial)
+                    handsUpSince: 0,
+                    specialCooldownUntil: 0,
+                    missed: 0,
+                    detected: false,
+                    ready: false,
+                    confidence: 0,
+                    landmarks: null
+                };
+            }
+
             function resetMotionTracks(count) {
                 motionState.targetPlayers = Math.max(1, Math.min(3, Number(count) || 1));
+                motionState.calStep = 0;
+                motionState.calStandFrames = 0;
                 motionState.tracks = [];
                 for (let i = 1; i <= motionState.targetPlayers; i++) {
-                    const expectedX = i / (motionState.targetPlayers + 1);
-                    motionState.tracks.push({
-                        id: i,
-                        x: expectedX, y: 0.52,
-                        baseX: expectedX, baseY: 0.52,
-                        smoothX: expectedX, smoothY: 0.52,
-                        laneState: 0,
-                        lastActionAt: { LEFT: 0, RIGHT: 0, JUMP: 0, DUCK: 0, SPECIAL: 0 },
-                        handsUpSince: 0,
-                        missed: 0,
-                        detected: false,
-                        ready: false,
-                        confidence: 0
-                    });
+                    motionState.tracks.push(createTrack(i, motionState.targetPlayers));
                 }
+                updateCalBarUI();
             }
             resetMotionTracks(1);
 
-            async function tryLoadMediaPipePose() {
-                try {
-                    const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
-                    const vision = await mod.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
-                    motionState.poseLandmarker = await mod.PoseLandmarker.createFromOptions(vision, {
-                        baseOptions: {
-                            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'
-                        },
-                        runningMode: 'VIDEO',
-                        numPoses: 3,
-                        minPoseDetectionConfidence: 0.45,
-                        minTrackingConfidence: 0.45
-                    });
-                    motionState.engineType = 'mediapipe';
-                    const b = document.getElementById('mot-engine-badge');
-                    if (b) b.innerText = 'MediaPipe Pose (3P • Local)';
-                } catch (_) {
-                    motionState.engineType = 'cv_local';
-                    const b = document.getElementById('mot-engine-badge');
-                    if (b) b.innerText = 'Visão Corporal Local (Offline)';
+            function repeatCalibration() {
+                motionState.calStep = 0;
+                motionState.calStandFrames = 0;
+                motionState.tracks.forEach(tr => {
+                    tr.calibrated = false;
+                    tr.jumpState = 'NEUTRAL';
+                    tr.duckState = 'NEUTRAL';
+                    tr.laneState = 'NEUTRAL';
+                    tr.jumpConfirmFrames = 0;
+                    tr.duckConfirmFrames = 0;
+                    tr.laneConfirmFrames = 0;
+                });
+                updateCalBarUI();
+                const gEl = document.getElementById('mot-guidance');
+                if (gEl) {
+                    gEl.classList.remove('ok');
+                    gEl.innerText = 'Etapa 1/5: Fique em pé normalmente de frente para a câmera.';
                 }
+            }
+
+            async function ensureMediaPipeLoaded() {
+                if (motionState.poseLandmarker) {
+                    motionState.modelStatus = 'RECONHECENDO';
+                    motionState.recognitionActive = motionState.cameraRunning;
+                    publishMotionStatus();
+                    return true;
+                }
+                if (motionState.modelLoadingPromise) return motionState.modelLoadingPromise;
+
+                motionState.modelStatus = 'INICIALIZANDO_RECONHECIMENTO';
+                motionState.recognitionActive = false;
+                publishMotionStatus();
+
+                motionState.modelLoadingPromise = (async () => {
+                    try {
+                        const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+                        const vision = await mod.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+                        const landmarker = await mod.PoseLandmarker.createFromOptions(vision, {
+                            baseOptions: {
+                                modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+                                delegate: 'GPU'
+                            },
+                            runningMode: 'VIDEO',
+                            numPoses: 3,
+                            minPoseDetectionConfidence: 0.5,
+                            minPosePresenceConfidence: 0.5,
+                            minTrackingConfidence: 0.5
+                        });
+                        motionState.poseLandmarker = landmarker;
+                        motionState.modelStatus = 'RECONHECENDO';
+                        motionState.recognitionActive = motionState.cameraRunning;
+                        motionState.errorMessage = '';
+                        publishMotionStatus();
+                        return true;
+                    } catch (err) {
+                        // Tenta fallback CPU no próprio MediaPipe antes de declarar erro
+                        try {
+                            const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+                            const vision = await mod.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+                            const landmarker = await mod.PoseLandmarker.createFromOptions(vision, {
+                                baseOptions: {
+                                    modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+                                    delegate: 'CPU'
+                                },
+                                runningMode: 'VIDEO',
+                                numPoses: 3,
+                                minPoseDetectionConfidence: 0.5,
+                                minPosePresenceConfidence: 0.5,
+                                minTrackingConfidence: 0.5
+                            });
+                            motionState.poseLandmarker = landmarker;
+                            motionState.modelStatus = 'RECONHECENDO';
+                            motionState.recognitionActive = motionState.cameraRunning;
+                            motionState.errorMessage = '';
+                            publishMotionStatus();
+                            return true;
+                        } catch (err2) {
+                            motionState.modelStatus = 'ERRO';
+                            motionState.recognitionActive = false;
+                            motionState.errorMessage = 'Falha ao carregar MediaPipe Pose: ' + (err2 && err2.message ? err2.message : 'sem acesso ao modelo');
+                            const gEl = document.getElementById('mot-guidance');
+                            if (gEl) { gEl.classList.remove('ok'); gEl.innerText = 'Câmera ativa, mas o modelo de pose falhou ao carregar. Verifique a internet e tente novamente.'; }
+                            publishMotionStatus();
+                            return false;
+                        }
+                    } finally {
+                        motionState.modelLoadingPromise = null;
+                    }
+                })();
+                return motionState.modelLoadingPromise;
             }
 
             function analyzeImageQuality() {
@@ -1866,139 +2081,313 @@
                 for (let y = 1; y < 119; y += 2) {
                     for (let x = 1; x < 159; x += 2) {
                         const idx = y * 160 + x;
-                        const lap = Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - 160] - gray[idx + 160]);
-                        lapSum += lap;
+                        lapSum += Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - 160] - gray[idx + 160]);
                     }
                 }
-                const brightness = sumLum / (160 * 120);
-                const sharpness = lapSum / (59 * 79);
-                return { brightness, sharpness, gray };
+                return { brightness: sumLum / (160 * 120), sharpness: lapSum / (59 * 79) };
             }
 
-            function detectPosesFallbackCV(gray) {
-                const count = motionState.targetPlayers;
-                const prev = motionState.prevGray;
-                motionState.prevGray = gray;
-                if (!prev) return [];
-                const colW = Math.floor(160 / count);
-                const results = [];
-                for (let c = 0; c < count; c++) {
-                    const x0 = c * colW;
-                    const x1 = (c === count - 1) ? 160 : (c + 1) * colW;
-                    let sumX = 0, sumY = 0, mass = 0, topY = 120, botY = 0, upperMass = 0;
-                    for (let y = 6; y < 114; y += 2) {
-                        for (let x = x0 + 2; x < x1 - 2; x += 2) {
-                            const diff = Math.abs(gray[y * 160 + x] - prev[y * 160 + x]);
-                            if (diff > 18) {
-                                sumX += x; sumY += y; mass++;
-                                if (y < topY) topY = y;
-                                if (y > botY) botY = y;
-                                if (y < 32) upperMass++;
-                            }
-                        }
-                    }
-                    if (mass >= 14) {
-                        results.push({
-                            cx: (1 - (sumX / mass) / 160), // espelhado
-                            cy: (sumY / mass) / 120,
-                            boxH: Math.max(0.25, (botY - topY) / 120),
-                            handsUp: upperMass > 14,
-                            edgeClipped: topY <= 8 || botY >= 112,
-                            confidence: Math.min(1, 0.45 + mass / 160)
-                        });
-                    }
-                }
-                return results;
-            }
+            // Extrai somente corpos reais com ombros e quadris visíveis (nunca aceita landmark isolado!)
+            function extractRealPoses(rawLandmarksList) {
+                if (!Array.isArray(rawLandmarksList)) return [];
+                const poses = [];
+                for (let i = 0; i < rawLandmarksList.length; i++) {
+                    const lm = rawLandmarksList[i];
+                    if (!lm || lm.length < 29) continue;
+                    const nose = lm[0], lSh = lm[11], rSh = lm[12], lHip = lm[23], rHip = lm[24];
+                    const lKnee = lm[25], rKnee = lm[26], lWr = lm[15], rWr = lm[16], lAnk = lm[27], rAnk = lm[28];
 
-            function detectPosesMediaPipe(nowMs) {
-                if (!motionState.poseLandmarker) return null;
-                try {
-                    const res = motionState.poseLandmarker.detectForVideo(motVideo, nowMs);
-                    if (!res || !Array.isArray(res.landmarks)) return [];
-                    return res.landmarks.map(lm => {
-                        const nose = lm[0], lSh = lm[11], rSh = lm[12], lHip = lm[23], rHip = lm[24], lWr = lm[15], rWr = lm[16], lAnk = lm[27], rAnk = lm[28];
-                        const cx = 1 - ((lSh.x + rSh.x + lHip.x + rHip.x) / 4); // espelhado para espelhar a TV
-                        const cy = (lHip.y + rHip.y) / 2;
-                        const minY = Math.min(nose.y, lSh.y, rSh.y);
-                        const maxY = Math.max(lHip.y, rHip.y, lAnk ? lAnk.y : 0.85, rAnk ? rAnk.y : 0.85);
-                        const handsUp = (lWr && rWr && lWr.y < nose.y && rWr.y < nose.y);
-                        const edgeClipped = cx < 0.06 || cx > 0.94 || minY < 0.02 || maxY > 0.99;
-                        const conf = ((lSh.visibility || 0.7) + (rSh.visibility || 0.7) + (lHip.visibility || 0.7)) / 3;
-                        return { cx, cy, boxH: Math.max(0.2, maxY - minY), handsUp, edgeClipped, confidence: conf };
+                    const vSh = Math.min(lSh.visibility ?? 0, rSh.visibility ?? 0);
+                    const vHip = Math.min(lHip.visibility ?? 0, rHip.visibility ?? 0);
+                    const coreConf = ((lSh.visibility ?? 0) + (rSh.visibility ?? 0) + (lHip.visibility ?? 0) + (rHip.visibility ?? 0)) / 4;
+                    if (vSh < 0.45 || vHip < 0.45 || coreConf < 0.52) continue;
+
+                    const shoulderY = (lSh.y + rSh.y) / 2;
+                    const hipY = (lHip.y + rHip.y) / 2;
+                    const torsoH = hipY - shoulderY;
+                    if (torsoH < 0.10 || torsoH > 0.65) continue;
+
+                    const centerX = 1 - ((lSh.x + rSh.x + lHip.x + rHip.x) / 4); // Espelhado para corresponder à TV
+                    const shoulderW = Math.max(0.06, Math.abs(lSh.x - rSh.x));
+                    const kneeVis = ((lKnee.visibility ?? 0) + (rKnee.visibility ?? 0)) / 2;
+                    const kneeY = kneeVis >= 0.4 ? (lKnee.y + rKnee.y) / 2 : (hipY + torsoH * 0.85);
+                    const noseY = (nose.visibility ?? 0) >= 0.45 ? nose.y : (shoulderY - torsoH * 0.35);
+
+                    const wristsVis = Math.min(lWr.visibility ?? 0, rWr.visibility ?? 0);
+                    const handsUp = wristsVis >= 0.55 && lWr.y < noseY && rWr.y < noseY;
+
+                    const minY = Math.min(noseY, shoulderY);
+                    const maxY = Math.max(hipY, kneeY, (lAnk.visibility ?? 0) > 0.4 ? lAnk.y : kneeY, (rAnk.visibility ?? 0) > 0.4 ? rAnk.y : kneeY);
+                    const edgeClipped = centerX < 0.08 || centerX > 0.92 || minY < 0.02 || maxY > 0.99;
+
+                    poses.push({
+                        centerX, shoulderY, hipY, kneeY, noseY, torsoH, shoulderW,
+                        kneeVis, handsUp, boxH: Math.max(0.2, maxY - minY),
+                        edgeClipped, confidence: coreConf, landmarks: lm
                     });
-                } catch (_) {
-                    return null;
                 }
+                return poses;
             }
 
-            function matchAndEmitMotion(detections, quality, nowMs) {
+            // Desenha esqueleto humano completo alinhado exatamente ao object-fit: cover do vídeo!
+            function drawSkeletonOverlay(poses) {
+                if (!motDebugCtx || !motDebugCanvas) return;
+                const dw = motDebugCanvas.width = motDebugCanvas.clientWidth || 320;
+                const dh = motDebugCanvas.height = motDebugCanvas.clientHeight || 240;
+                motDebugCtx.clearRect(0, 0, dw, dh);
+
+                const vw = motVideo.videoWidth || 640;
+                const vh = motVideo.videoHeight || 480;
+                const scale = Math.max(dw / vw, dh / vh);
+                const dispW = vw * scale;
+                const dispH = vh * scale;
+                const offX = (dw - dispW) * 0.5;
+                const offY = (dh - dispH) * 0.5;
+
+                // O canvas já possui CSS transform: scaleX(-1) igual ao vídeo, então usamos x direto!
+                const mapPt = (pt) => ({ x: offX + pt.x * dispW, y: offY + pt.y * dispH, v: pt.visibility ?? 0 });
+
+                if (!poses || poses.length === 0) return;
+
+                poses.forEach((pose) => {
+                    const lm = pose.landmarks;
+                    if (!lm) return;
+
+                    // Conexões (ossos)
+                    motDebugCtx.lineWidth = 3.5;
+                    motDebugCtx.lineCap = 'round';
+                    for (let c = 0; c < POSE_CONNECTIONS.length; c++) {
+                        const [aIdx, bIdx] = POSE_CONNECTIONS[c];
+                        const a = mapPt(lm[aIdx]);
+                        const b = mapPt(lm[bIdx]);
+                        if (a.v < 0.35 || b.v < 0.35) continue;
+                        motDebugCtx.strokeStyle = (a.v >= 0.6 && b.v >= 0.6) ? '#48C995' : '#FFC83D';
+                        motDebugCtx.beginPath();
+                        motDebugCtx.moveTo(a.x, a.y);
+                        motDebugCtx.lineTo(b.x, b.y);
+                        motDebugCtx.stroke();
+                    }
+
+                    // Articulações (pontos corporais diferenciados por confiança)
+                    for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
+                        const pt = mapPt(lm[POSE_KEYPOINTS[k]]);
+                        if (pt.v < 0.35) continue;
+                        motDebugCtx.fillStyle = pt.v >= 0.6 ? '#48C995' : '#FFC83D';
+                        motDebugCtx.strokeStyle = '#0b1c26';
+                        motDebugCtx.lineWidth = 2;
+                        motDebugCtx.beginPath();
+                        motDebugCtx.arc(pt.x, pt.y, pt.v >= 0.6 ? 5.5 : 4, 0, Math.PI * 2);
+                        motDebugCtx.fill();
+                        motDebugCtx.stroke();
+                    }
+                });
+            }
+
+            // Avalia máquina de estados de salto/agachamento/faixa/especial para 1 jogador
+            function evaluateTrackMovements(tr, d, nowMs) {
+                const emitted = [];
+                const th = Math.max(0.12, tr.torsoHeight);
+                const sw = Math.max(0.08, tr.shoulderWidth);
+
+                // Suavização exponencial anti-ruído
+                tr.prevHipY = tr.smoothHipY;
+                tr.smoothX = tr.smoothX * 0.62 + d.centerX * 0.38;
+                tr.smoothHipY = tr.smoothHipY * 0.62 + d.hipY * 0.38;
+                tr.smoothShoulderY = tr.smoothShoulderY * 0.62 + d.shoulderY * 0.38;
+                tr.smoothKneeY = tr.smoothKneeY * 0.62 + d.kneeY * 0.38;
+                tr.smoothNoseY = tr.smoothNoseY * 0.62 + d.noseY * 0.38;
+
+                // Deslocamentos normalizados pelo tamanho real do corpo da pessoa
+                const hipLift = (tr.baseHipY - tr.smoothHipY) / th;
+                const shoulderLift = (tr.baseShoulderY - tr.smoothShoulderY) / th;
+                const kneeLift = (tr.baseKneeY - tr.smoothKneeY) / th;
+                const hipVelUp = (tr.prevHipY - tr.smoothHipY) / th;
+
+                const shoulderDrop = (tr.smoothShoulderY - tr.baseShoulderY) / th;
+                const noseDrop = (tr.smoothNoseY - tr.baseNoseY) / th;
+                const lateralNorm = (tr.smoothX - tr.baseCenterX) / sw;
+
+                // 1) MÁQUINA DE ESTADOS DE SALTO (NEUTRAL -> PREPARING -> JUMPING -> AIRBORNE -> LANDING -> COOLDOWN)
+                const rawHipLift = (tr.baseHipY - d.hipY) / th;
+                const rawShoulderLift = (tr.baseShoulderY - d.shoulderY) / th;
+                const jumpSignal = (hipLift >= 0.24 && shoulderLift >= 0.20) && (rawHipLift >= 0.22 && rawShoulderLift >= 0.18) && (d.kneeVis < 0.45 || kneeLift >= 0.14 || hipVelUp >= 0.04);
+                if (tr.jumpState === 'COOLDOWN') {
+                    if (nowMs >= tr.jumpCooldownUntil && hipLift < 0.12) tr.jumpState = 'NEUTRAL';
+                } else if (tr.jumpState === 'LANDING') {
+                    tr.jumpState = 'COOLDOWN';
+                    tr.jumpCooldownUntil = nowMs + 480;
+                } else if (tr.jumpState === 'AIRBORNE') {
+                    if (hipLift < 0.11 && shoulderLift < 0.11) tr.jumpState = 'LANDING';
+                } else if (tr.jumpState === 'PREPARING') {
+                    if (jumpSignal) {
+                        tr.jumpConfirmFrames++;
+                        if (tr.jumpConfirmFrames >= 2) {
+                            tr.jumpState = 'JUMPING';
+                            emitted.push('JUMP');
+                            tr.jumpState = 'AIRBORNE';
+                            tr.jumpConfirmFrames = 0;
+                        }
+                    } else {
+                        motionState.falseTriggersBlocked++;
+                        tr.jumpState = 'NEUTRAL';
+                        tr.jumpConfirmFrames = 0;
+                    }
+                } else { // NEUTRAL
+                    if (jumpSignal && tr.duckState === 'NEUTRAL') {
+                        tr.jumpState = 'PREPARING';
+                        tr.jumpConfirmFrames = 1;
+                    }
+                }
+
+                // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (NEUTRAL -> PREPARING -> DUCKING -> COOLDOWN)
+                const duckSignal = shoulderDrop >= 0.28 && noseDrop >= 0.24;
+                if (tr.duckState === 'COOLDOWN') {
+                    if (nowMs >= tr.duckCooldownUntil && shoulderDrop < 0.14) tr.duckState = 'NEUTRAL';
+                } else if (tr.duckState === 'DUCKING') {
+                    if (shoulderDrop < 0.14) {
+                        tr.duckState = 'COOLDOWN';
+                        tr.duckCooldownUntil = nowMs + 450;
+                    }
+                } else if (tr.duckState === 'PREPARING') {
+                    if (duckSignal) {
+                        tr.duckConfirmFrames++;
+                        if (tr.duckConfirmFrames >= 2) {
+                            tr.duckState = 'DUCKING';
+                            emitted.push('DUCK');
+                            tr.duckConfirmFrames = 0;
+                        }
+                    } else {
+                        motionState.falseTriggersBlocked++;
+                        tr.duckState = 'NEUTRAL';
+                        tr.duckConfirmFrames = 0;
+                    }
+                } else { // NEUTRAL
+                    if (duckSignal && tr.jumpState === 'NEUTRAL') {
+                        tr.duckState = 'PREPARING';
+                        tr.duckConfirmFrames = 1;
+                    }
+                }
+
+                // 3) MÁQUINA DE ESTADOS DE DESVIO LATERAL (zona neutra ±0.22, disparo ±0.42, histerese, cooldown)
+                const wantDir = lateralNorm <= -0.42 ? 'LEFT' : (lateralNorm >= 0.42 ? 'RIGHT' : null);
+                if (Math.abs(lateralNorm) < 0.20) {
+                    tr.laneState = 'NEUTRAL';
+                    tr.laneConfirmDir = null;
+                    tr.laneConfirmFrames = 0;
+                } else if (wantDir && tr.laneState !== wantDir && nowMs >= tr.laneCooldownUntil) {
+                    if (tr.laneConfirmDir === wantDir) {
+                        tr.laneConfirmFrames++;
+                        if (tr.laneConfirmFrames >= 2) {
+                            tr.laneState = wantDir;
+                            tr.laneCooldownUntil = nowMs + 340;
+                            tr.laneConfirmFrames = 0;
+                            emitted.push(wantDir);
+                        }
+                    } else {
+                        tr.laneConfirmDir = wantDir;
+                        tr.laneConfirmFrames = 1;
+                    }
+                }
+
+                // 4) HABILIDADE ESPECIAL (braços levantados acima da cabeça com confirmação temporal)
+                if (d.handsUp && nowMs >= tr.specialCooldownUntil) {
+                    if (!tr.handsUpSince) tr.handsUpSince = nowMs;
+                    else if (nowMs - tr.handsUpSince >= 220) {
+                        tr.handsUpSince = 0;
+                        tr.specialCooldownUntil = nowMs + 1400;
+                        emitted.push('SPECIAL');
+                    }
+                } else {
+                    tr.handsUpSince = 0;
+                }
+
+                return emitted;
+            }
+
+            function processPosesFrame(poses, quality, nowMs) {
+                motionState.detectedBodies = poses.length;
                 const tracks = motionState.tracks;
                 const usedDet = new Set();
 
-                // Associação persistente por proximidade horizontal (evita troca de jogadores!)
                 tracks.forEach(tr => {
-                    let bestIdx = -1, bestDist = 0.28;
-                    detections.forEach((d, idx) => {
+                    let bestIdx = -1, bestDist = 0.30;
+                    poses.forEach((p, idx) => {
                         if (usedDet.has(idx)) return;
-                        const dist = Math.abs(d.cx - tr.smoothX);
+                        const dist = Math.abs(p.centerX - tr.smoothX);
                         if (dist < bestDist) { bestDist = dist; bestIdx = idx; }
                     });
+
                     if (bestIdx !== -1) {
                         usedDet.add(bestIdx);
-                        const d = detections[bestIdx];
+                        const d = poses[bestIdx];
                         tr.missed = 0;
                         tr.detected = true;
                         tr.confidence = d.confidence;
-                        tr.smoothX = tr.smoothX * 0.65 + d.cx * 0.35;
-                        tr.smoothY = tr.smoothY * 0.65 + d.cy * 0.35;
+                        tr.landmarks = d.landmarks;
                         tr.boxH = d.boxH;
                         tr.edgeClipped = d.edgeClipped;
-                        tr.ready = d.confidence >= 0.45 && !d.edgeClipped && d.boxH <= 0.92;
 
-                        if (motionState.phase === 'CALIBRATION') {
-                            // Atualiza linha de base neutra na calibração
-                            tr.baseX = tr.baseX * 0.85 + tr.smoothX * 0.15;
-                            tr.baseY = tr.baseY * 0.85 + tr.smoothY * 0.15;
-                        } else if (motionState.phase === 'PLAYING') {
-                            const dx = tr.smoothX - tr.baseX;
-                            const dy = tr.smoothY - tr.baseY;
-                            const fire = (act, cdMs) => {
-                                if (nowMs - (tr.lastActionAt[act] || 0) < cdMs) return;
-                                tr.lastActionAt[act] = nowMs;
-                                sendMotionMsg({ type: 'MOTION_ACTION', playerId: tr.id, action: act, ts: Date.now() }, 0);
-                            };
-                            // Zona neutra + histerese para inclinação lateral
-                            if (dx < -0.085 && tr.laneState >= 0) { tr.laneState = -1; fire('LEFT', 340); }
-                            else if (dx > 0.085 && tr.laneState <= 0) { tr.laneState = 1; fire('RIGHT', 340); }
-                            else if (Math.abs(dx) < 0.045) { tr.laneState = 0; }
-
-                            if (dy < -0.075) fire('JUMP', 460);
-                            else if (dy > 0.085) fire('DUCK', 520);
-
-                            if (d.handsUp) {
-                                if (!tr.handsUpSince) tr.handsUpSince = nowMs;
-                                else if (nowMs - tr.handsUpSince > 180) {
-                                    tr.handsUpSince = 0;
-                                    fire('SPECIAL', 1400);
+                        if (motionState.calStep === 0) {
+                            // Etapa 1: capturar referência individual em pé normalmente
+                            tr.smoothX = tr.smoothX * 0.65 + d.centerX * 0.35;
+                            tr.smoothHipY = tr.smoothHipY * 0.65 + d.hipY * 0.35;
+                            tr.smoothShoulderY = tr.smoothShoulderY * 0.65 + d.shoulderY * 0.35;
+                            tr.smoothKneeY = tr.smoothKneeY * 0.65 + d.kneeY * 0.35;
+                            tr.smoothNoseY = tr.smoothNoseY * 0.65 + d.noseY * 0.35;
+                            tr.baseCenterX = tr.smoothX;
+                            tr.baseHipY = tr.smoothHipY;
+                            tr.baseShoulderY = tr.smoothShoulderY;
+                            tr.baseKneeY = tr.smoothKneeY;
+                            tr.baseNoseY = tr.smoothNoseY;
+                            tr.torsoHeight = tr.torsoHeight * 0.7 + d.torsoH * 0.3;
+                            tr.shoulderWidth = tr.shoulderWidth * 0.7 + d.shoulderW * 0.3;
+                        } else {
+                            const moves = evaluateTrackMovements(tr, d, nowMs);
+                            moves.forEach(mv => {
+                                motionState.lastMovement = `P${tr.id}:${mv}`;
+                                // Durante calibração guiada, valida cada movimento antes de liberar!
+                                if (motionState.calStep === 1 && mv === 'LEFT') motionState.calStep = 2;
+                                else if (motionState.calStep === 2 && mv === 'RIGHT') motionState.calStep = 3;
+                                else if (motionState.calStep === 3 && mv === 'DUCK') motionState.calStep = 4;
+                                else if (motionState.calStep === 4 && mv === 'JUMP') {
+                                    motionState.calStep = 5;
+                                    tracks.forEach(t => { t.calibrated = true; t.ready = true; });
                                 }
-                            } else {
-                                tr.handsUpSince = 0;
-                            }
+                                updateCalBarUI();
+
+                                if (motionState.phase === 'PLAYING') {
+                                    motionState.eventSeq++;
+                                    sendMotionMsg({
+                                        type: 'MOTION_EVENT',
+                                        playerId: tr.id,
+                                        movement: mv,
+                                        confidence: Number(tr.confidence.toFixed(2)),
+                                        timestamp: Date.now(),
+                                        seq: motionState.eventSeq,
+                                        trackingStatus: 'TRACKING'
+                                    }, 0);
+                                }
+                            });
                         }
+                        tr.ready = tr.calibrated && d.confidence >= 0.52 && !d.edgeClipped;
                     } else {
                         tr.missed++;
                         if (tr.missed > 8) {
                             tr.detected = false;
                             tr.ready = false;
                             tr.confidence = 0;
+                            tr.landmarks = null;
+                            tr.jumpState = 'NEUTRAL';
+                            tr.duckState = 'NEUTRAL';
                         }
                     }
                 });
 
-                // Mensagens inteligentes de calibração (Seção 5)
-                let guidance = 'Todos prontos! Iniciando corrida...';
-                let warning = null;
+                // Etapa 1 -> 2 automática após ~1.1s parado com postura estável
+                const allDetected = tracks.every(t => t.detected);
+                const avgConf = tracks.reduce((a, t) => a + t.confidence, 0) / Math.max(1, tracks.length);
+                motionState.avgConfidence = avgConf;
+
                 let tooClosePair = false;
                 for (let i = 0; i < tracks.length; i++) {
                     for (let j = i + 1; j < tracks.length; j++) {
@@ -2007,58 +2396,64 @@
                         }
                     }
                 }
-
-                const anyTooClose = tracks.some(t => t.detected && t.boxH > 0.90);
+                const anyTooClose = tracks.some(t => t.detected && t.boxH > 0.92);
                 const anyClipped = tracks.some(t => t.detected && t.edgeClipped);
-                const allDetected = tracks.every(t => t.detected);
-                const avgConf = tracks.reduce((a, t) => a + t.confidence, 0) / Math.max(1, tracks.length);
-                const allReady = allDetected && !tooClosePair && !anyTooClose && !anyClipped && quality.brightness >= 42 && avgConf >= 0.45;
 
-                if (quality.brightness < 42) {
+                if (motionState.calStep === 0 && allDetected && !tooClosePair && !anyTooClose && !anyClipped && quality.brightness >= 42 && avgConf >= 0.52) {
+                    motionState.calStandFrames++;
+                    if (motionState.calStandFrames >= 18) {
+                        motionState.calStep = 1;
+                        updateCalBarUI();
+                    }
+                } else if (motionState.calStep === 0) {
+                    motionState.calStandFrames = Math.max(0, motionState.calStandFrames - 1);
+                }
+
+                // Mensagens inteligentes claras
+                let guidance = 'Calibração concluída! Pronto para jogar.';
+                const allReady = motionState.calStep >= 5 && allDetected && !tooClosePair && avgConf >= 0.52;
+
+                if (motionState.modelStatus === 'INICIALIZANDO_RECONHECIMENTO') {
+                    guidance = 'Câmera ativa. Carregando modelo MediaPipe Pose...';
+                } else if (motionState.modelStatus === 'ERRO') {
+                    guidance = motionState.errorMessage || 'Erro ao carregar modelo de reconhecimento corporal.';
+                } else if (quality.brightness < 42) {
                     guidance = 'O ambiente está muito escuro. Acenda uma luz para melhorar o reconhecimento.';
-                } else if (quality.sharpness < 12) {
+                } else if (quality.sharpness < 10) {
                     guidance = 'A imagem está desfocada. Ajuste a posição do celular.';
+                } else if (poses.length === 0) {
+                    guidance = 'Nenhum corpo reconhecido. Entre completamente na área de visão da câmera.';
                 } else if (tooClosePair) {
                     guidance = 'Separem-se um pouco para que possamos identificar cada jogador.';
-                    warning = 'Jogadores muito próximos — separem-se um pouco.';
                 } else if (anyTooClose) {
                     guidance = 'Afaste-se um pouco para que possamos visualizar seu corpo inteiro.';
                 } else if (anyClipped) {
                     guidance = 'Entre completamente na área de visão da câmera.';
-                } else if (!allDetected || avgConf < 0.45) {
-                    guidance = 'Não conseguimos identificar seus movimentos. Tente ficar de frente para a câmera.';
-                    warning = 'Rastreamento instável — fique de frente para a câmera.';
+                } else if (motionState.calStep === 0) {
+                    guidance = 'Etapa 1/5: Fique em pé normalmente e parado por 1 segundo...';
+                } else if (motionState.calStep === 1) {
+                    guidance = 'Etapa 2/5: Incline o corpo para a ESQUERDA ⬅️';
+                } else if (motionState.calStep === 2) {
+                    guidance = 'Etapa 3/5: Incline o corpo para a DIREITA ➡️';
+                } else if (motionState.calStep === 3) {
+                    guidance = 'Etapa 4/5: AGACHE uma vez ⬇️';
+                } else if (motionState.calStep === 4) {
+                    guidance = 'Etapa 5/5: PULE uma vez ⬆️';
                 }
 
                 const gEl = document.getElementById('mot-guidance');
                 if (gEl) { gEl.innerText = guidance; gEl.classList.toggle('ok', allReady); }
 
-                // Desenho discreto dos marcadores na prévia local do celular
-                if (motDebugCtx && motDebugCanvas) {
-                    const dw = motDebugCanvas.width = motDebugCanvas.clientWidth || 320;
-                    const dh = motDebugCanvas.height = motDebugCanvas.clientHeight || 240;
-                    motDebugCtx.clearRect(0, 0, dw, dh);
-                    tracks.forEach(tr => {
-                        if (!tr.detected) return;
-                        const px = (1 - tr.smoothX) * dw;
-                        const py = tr.smoothY * dh;
-                        motDebugCtx.strokeStyle = tr.ready ? '#48C995' : '#FFD166';
-                        motDebugCtx.lineWidth = 3;
-                        motDebugCtx.beginPath();
-                        motDebugCtx.arc(px, py, 22, 0, Math.PI * 2);
-                        motDebugCtx.stroke();
-                    });
-                }
-
-                if (motionState.phase === 'CALIBRATION' && nowMs - motionState.lastCalSentAt >= 200) {
+                if (motionState.phase === 'CALIBRATION' && nowMs - motionState.lastCalSentAt >= 220) {
                     motionState.lastCalSentAt = nowMs;
                     sendMotionMsg({
                         type: 'MOTION_CALIBRATION',
                         allReady,
                         guidance,
+                        calStep: motionState.calStep,
                         lightLabel: quality.brightness < 42 ? 'Escuro' : 'Boa',
                         confidence: avgConf,
-                        stable: !tooClosePair && avgConf >= 0.45,
+                        stable: !tooClosePair && avgConf >= 0.52,
                         players: tracks.map(t => ({ id: t.id, detected: t.detected, ready: t.ready })),
                         ts: Date.now()
                     }, 0);
@@ -2066,85 +2461,228 @@
                     motionState.lastTrackSentAt = nowMs;
                     sendMotionMsg({
                         type: 'MOTION_TRACKING',
-                        warning: tracks.some(t => !t.detected) ? 'Um jogador saiu do enquadramento (proteção ativa).' : warning,
+                        warning: tracks.some(t => !t.detected) ? 'Jogador fora do enquadramento (proteção temporária ativa).' : (tooClosePair ? 'Separem-se um pouco.' : null),
                         players: tracks.map(t => ({ id: t.id, tracked: t.detected })),
                         ts: Date.now()
                     }, 0);
                 }
+
+                if (nowMs - motionState.lastDiagUpdateAt >= 300) {
+                    motionState.lastDiagUpdateAt = nowMs;
+                    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
+                    setTxt('diag-cam', motionState.cameraStatus);
+                    setTxt('diag-res', `${motVideo.videoWidth || 0}x${motVideo.videoHeight || 0}`);
+                    setTxt('diag-cam-fps', motionState.camFps);
+                    setTxt('diag-model', motionState.modelStatus);
+                    setTxt('diag-bodies', motionState.detectedBodies);
+                    setTxt('diag-conf', Math.round(motionState.avgConfidence * 100) + '%');
+                    setTxt('diag-proc-fps', motionState.procFps);
+                    setTxt('diag-last-move', motionState.lastMovement);
+                    setTxt('diag-false', motionState.falseTriggersBlocked);
+                    setTxt('diag-tv', (client && client.isConnected()) ? (useWebRTC ? 'P2P OK' : 'MQTT OK') : 'OFFLINE');
+                }
             }
 
             async function startMotionCamera() {
-                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                    document.getElementById('mot-guidance').innerText = 'Este navegador não suporta acesso à câmera.';
+                if (motionState.isStartingCamera) return;
+                if (motionState.cameraRunning) {
+                    stopMotionCamera();
                     return;
                 }
-                stopMotionCamera();
+                const gEl = document.getElementById('mot-guidance');
+                const btn = document.getElementById('mot-start-cam-btn');
+
+                if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                    motionState.cameraStatus = 'ERRO';
+                    motionState.errorMessage = 'A câmera exige conexão segura (HTTPS).';
+                    if (gEl) gEl.innerText = motionState.errorMessage;
+                    publishMotionStatus();
+                    return;
+                }
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    motionState.cameraStatus = 'ERRO';
+                    motionState.errorMessage = 'Este navegador não suporta getUserMedia para câmera.';
+                    if (gEl) gEl.innerText = motionState.errorMessage;
+                    publishMotionStatus();
+                    return;
+                }
+
+                motionState.isStartingCamera = true;
+                motionState.cameraStatus = 'SOLICITANDO_PERMISSAO';
+                motionState.errorMessage = '';
+                if (btn) btn.innerText = '⏳ SOLICITANDO...';
+                if (gEl) { gEl.classList.remove('ok'); gEl.innerText = 'Solicitando permissão da câmera...'; }
+                publishMotionStatus();
+
                 try {
-                    motionState.stream = await navigator.mediaDevices.getUserMedia({
+                    const stream = await navigator.mediaDevices.getUserMedia({
                         video: { facingMode: motionState.facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
                         audio: false
                     });
-                    motVideo.srcObject = motionState.stream;
+                    motionState.cameraAuthorized = true;
+                    motionState.cameraStatus = 'INICIALIZANDO_CAMERA';
+                    motionState.stream = stream;
+                    motVideo.srcObject = stream;
+                    publishMotionStatus();
+
+                    await new Promise((resolve, reject) => {
+                        const timer = setTimeout(() => reject(new Error('Tempo limite ao iniciar vídeo da câmera.')), 6000);
+                        const onReady = () => {
+                            clearTimeout(timer);
+                            motVideo.removeEventListener('loadedmetadata', onReady);
+                            motVideo.removeEventListener('canplay', onReady);
+                            resolve();
+                        };
+                        if (motVideo.readyState >= 2) { clearTimeout(timer); resolve(); return; }
+                        motVideo.addEventListener('loadedmetadata', onReady);
+                        motVideo.addEventListener('canplay', onReady);
+                    });
+
                     await motVideo.play();
                     motionState.cameraRunning = true;
+                    motionState.cameraStatus = 'CAMERA_ATIVA';
                     motionState.active = true;
-                    document.getElementById('mot-start-cam-btn').innerText = '✅ CÂMERA ATIVA';
-                    sendMotionMsg({ type: 'MOTION_HELLO', uid: currentUid, ts: Date.now() }, 1);
-                    tryLoadMediaPipePose();
+                    motionState.lastVideoTime = -1;
+                    if (btn) { btn.innerText = '⏹ DESLIGAR CÂMERA'; btn.classList.add('danger'); }
+                    publishMotionStatus();
+
+                    // Carrega MediaPipe Pose real de forma explícita
+                    ensureMediaPipeLoaded();
 
                     if (!motionState.pingTimer) {
                         motionState.pingTimer = setInterval(() => {
-                            if (motionState.cameraRunning) sendMotionMsg({ type: 'MOTION_PING', uid: currentUid, ts: Date.now() }, 0);
-                        }, 2500);
+                            if (motionState.active) publishMotionStatus();
+                        }, 2000);
                     }
+
+                    motionState.fpsWindowStart = performance.now();
+                    motionState.camFrames = 0;
+                    motionState.procFrames = 0;
 
                     const loop = (nowMs) => {
                         if (!motionState.cameraRunning) return;
-                        if (motVideo.readyState >= 2) {
-                            const quality = analyzeImageQuality();
-                            let detections = motionState.engineType === 'mediapipe' ? detectPosesMediaPipe(nowMs) : null;
-                            if (!detections) detections = detectPosesFallbackCV(quality.gray);
-                            matchAndEmitMotion(detections, quality, nowMs);
+                        if (motVideo.readyState >= 2 && motVideo.videoWidth > 0) {
+                            const curTime = motVideo.currentTime;
+                            if (curTime !== motionState.lastVideoTime) {
+                                motionState.lastVideoTime = curTime;
+                                motionState.camFrames++;
+                                const quality = analyzeImageQuality();
+                                let realPoses = [];
+                                if (motionState.poseLandmarker) {
+                                    try {
+                                        const res = motionState.poseLandmarker.detectForVideo(motVideo, nowMs);
+                                        realPoses = extractRealPoses(res ? res.landmarks : []);
+                                        motionState.procFrames++;
+                                    } catch (e) {
+                                        motionState.modelStatus = 'ERRO';
+                                        motionState.recognitionActive = false;
+                                        motionState.errorMessage = 'Erro no frame MediaPipe: ' + (e && e.message ? e.message : 'desconhecido');
+                                    }
+                                }
+                                drawSkeletonOverlay(realPoses);
+                                processPosesFrame(realPoses, quality, nowMs);
+                            }
+                            if (nowMs - motionState.fpsWindowStart >= 1000) {
+                                motionState.camFps = motionState.camFrames;
+                                motionState.procFps = motionState.procFrames;
+                                motionState.camFrames = 0;
+                                motionState.procFrames = 0;
+                                motionState.fpsWindowStart = nowMs;
+                            }
                         }
                         motionState.rafId = requestAnimationFrame(loop);
                     };
                     motionState.rafId = requestAnimationFrame(loop);
-                } catch (_) {
-                    document.getElementById('mot-guidance').innerText = 'Permissão de câmera negada. Libere a câmera nas configurações do navegador.';
+                } catch (err) {
+                    motionState.cameraRunning = false;
+                    motionState.recognitionActive = false;
+                    motionState.cameraStatus = 'ERRO';
+                    const name = err && err.name ? err.name : '';
+                    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+                        motionState.cameraAuthorized = false;
+                        motionState.errorMessage = 'Permissão de câmera negada. Autorize a câmera no cadeado do navegador e tente novamente.';
+                    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+                        motionState.errorMessage = 'Nenhuma câmera encontrada neste aparelho.';
+                    } else if (name === 'NotReadableError') {
+                        motionState.errorMessage = 'A câmera está em uso por outro aplicativo. Feche o outro app e tente novamente.';
+                    } else {
+                        motionState.errorMessage = 'Erro ao ativar câmera: ' + (err && err.message ? err.message : 'falha desconhecida');
+                    }
+                    if (gEl) { gEl.classList.remove('ok'); gEl.innerText = motionState.errorMessage; }
+                    if (btn) { btn.innerText = '📷 ATIVAR CÂMERA'; btn.classList.remove('danger'); }
+                    publishMotionStatus();
+                } finally {
+                    motionState.isStartingCamera = false;
                 }
             }
 
             function stopMotionCamera() {
                 motionState.cameraRunning = false;
+                motionState.recognitionActive = false;
+                motionState.cameraStatus = 'DESATIVADA';
                 if (motionState.rafId) { cancelAnimationFrame(motionState.rafId); motionState.rafId = null; }
-                if (motionState.pingTimer) { clearInterval(motionState.pingTimer); motionState.pingTimer = null; }
                 if (motionState.stream) {
-                    motionState.stream.getTracks().forEach(t => t.stop());
+                    motionState.stream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
                     motionState.stream = null;
                 }
+                if (motVideo) {
+                    try { motVideo.pause(); } catch (_) {}
+                    motVideo.srcObject = null;
+                }
+                if (motDebugCtx && motDebugCanvas) motDebugCtx.clearRect(0, 0, motDebugCanvas.width, motDebugCanvas.height);
+                const btn = document.getElementById('mot-start-cam-btn');
+                if (btn) { btn.innerText = '📷 ATIVAR CÂMERA'; btn.classList.remove('danger'); }
+                publishMotionStatus();
             }
 
             function openMotionOverlay() {
                 motionState.active = true;
                 if (motionOverlayEl) motionOverlayEl.classList.add('active');
+                if (!motionState.pingTimer) {
+                    motionState.pingTimer = setInterval(() => {
+                        if (motionState.active) publishMotionStatus();
+                    }, 2000);
+                }
+                publishMotionStatus();
             }
 
             function closeMotionOverlay() {
                 stopMotionCamera();
+                if (motionState.pingTimer) { clearInterval(motionState.pingTimer); motionState.pingTimer = null; }
                 motionState.active = false;
+                sendMotionMsg({ type: 'MOTION_DISCONNECT', uid: currentUid, ts: Date.now() }, 1);
                 if (motionOverlayEl) motionOverlayEl.classList.remove('active');
             }
 
             document.getElementById('mot-start-cam-btn').addEventListener('click', () => startMotionCamera());
+            document.getElementById('mot-recal-btn').addEventListener('click', () => repeatCalibration());
+            document.getElementById('mot-diag-toggle').addEventListener('click', () => {
+                const p = document.getElementById('mot-diag-panel');
+                if (p) p.classList.toggle('active');
+            });
             document.getElementById('mot-flip-cam-btn').addEventListener('click', () => {
                 motionState.facingMode = motionState.facingMode === 'user' ? 'environment' : 'user';
-                if (motionState.cameraRunning) startMotionCamera();
+                if (motionState.cameraRunning) {
+                    stopMotionCamera();
+                    startMotionCamera();
+                }
             });
             document.getElementById('mot-close-btn').addEventListener('click', () => closeMotionOverlay());
             if (isMotionUrlMode) {
                 overlay.style.display = 'none';
                 openMotionOverlay();
             }
+
+            window.__motionEngine = {
+                motionState,
+                createTrack,
+                extractRealPoses,
+                evaluateTrackMovements,
+                resetMotionTracks,
+                repeatCalibration,
+                startMotionCamera,
+                stopMotionCamera
+            };
 
             function handleMotionHostMessage(msg) {
                 if (!msg || !msg.type) return;
@@ -2158,6 +2696,7 @@
                         resetMotionTracks(msg.targetPlayers);
                     }
                     if (msg.phase) motionState.phase = msg.phase;
+                    publishMotionStatus();
                 }
             }
 
@@ -2476,8 +3015,8 @@
             updateHitboxes();
 
             function handleTouchEvents(e) {
-                if (groupState.mode !== 'NORMAL') return;
-                if (e.target.closest('.top-controls') || e.target.closest('#login-overlay')) return; 
+                if (groupState.mode !== 'NORMAL' || motionState.active) return;
+                if (e.target.closest('.top-controls') || e.target.closest('#login-overlay') || e.target.closest('#motion-overlay')) return; 
                 e.preventDefault(); if (!isConnected || forceClosed) return; 
 
                 const touches = Array.from(e.touches);
