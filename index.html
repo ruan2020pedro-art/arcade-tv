@@ -709,15 +709,17 @@
             <div>Câmera: <strong id="diag-cam">DESATIVADA</strong></div>
             <div>Resolução: <strong id="diag-res">0x0</strong></div>
             <div>FPS Cap / Proc: <strong id="diag-cam-fps">0</strong> / <strong id="diag-proc-fps">0</strong></div>
+            <div>Inferência / Cap→Res: <strong id="diag-infer">0ms / 0ms</strong></div>
+            <div>Render Esq / Idade: <strong id="diag-skel">0ms / 0ms</strong></div>
             <div>Modelo Pose: <strong id="diag-model">NAO_INICIADO</strong></div>
-            <div>Corpos: <strong id="diag-bodies">0</strong></div>
-            <div>Landmarks: <strong id="diag-landmarks">0/15 (-)</strong></div>
-            <div>Confiança: <strong id="diag-conf">0%</strong></div>
-            <div>Último Mov: <strong id="diag-last-move">-</strong></div>
-            <div>Latência: <strong id="diag-latency">- ms</strong></div>
-            <div>Descartados: <strong id="diag-false">0</strong></div>
-            <div>Perdas Rastr.: <strong id="diag-lost">0</strong></div>
-            <div>TV Link: <strong id="diag-tv">OFFLINE</strong></div>
+            <div>Corpos / Landmarks: <strong id="diag-bodies">0</strong> (<strong id="diag-landmarks">0/15</strong>)</div>
+            <div>Confiança / Mov: <strong id="diag-conf">0%</strong> • <strong id="diag-last-move">-</strong></div>
+            <div>Pulo Desl / Vel: <strong id="diag-jump-mv">0.00 / 0.00</strong></div>
+            <div>Limiar / Estado: <strong id="diag-jump-st">0.088 | NEUTRAL</strong></div>
+            <div>Pulo Det/Env/TV: <strong id="diag-jump-ts">- / - / -</strong></div>
+            <div>Descarte Pulo: <strong id="diag-jump-why">-</strong></div>
+            <div>Latência / TV: <strong id="diag-latency">- ms</strong> • <strong id="diag-tv">OFFLINE</strong></div>
+            <div>Falsos / Perdas: <strong id="diag-false">0</strong> / <strong id="diag-lost">0</strong></div>
         </div>
         <div class="mot-controls-row">
             <button type="button" id="mot-start-cam-btn" class="mot-btn">📷 ATIVAR CÂMERA</button>
@@ -1893,6 +1895,8 @@
                 poseLandmarker: null,
                 modelLoadingPromise: null,
                 rafId: null,
+                vfcId: null,
+                isInferring: false,
                 pingTimer: null,
                 lastVideoTime: -1,
                 lastCalSentAt: 0,
@@ -1901,13 +1905,24 @@
                 qualityFrameCounter: 0,
                 cachedQuality: { brightness: 110, sharpness: 25 },
                 eventSeq: 0,
-                // Telemetria real para painel de diagnóstico e medição de latência
+                calibrationSeq: 1,
+                calibrationId: 'cal_' + Date.now().toString(36) + '_1',
+                calCompleteEmittedId: '',
+                autoStartAcked: false,
+                // Telemetria real para painel de diagnóstico, esqueleto e pulo
                 camFrames: 0,
                 procFrames: 0,
                 fpsWindowStart: performance.now(),
                 camFps: 0,
                 procFps: 0,
                 captureToPoseMs: 0,
+                avgInferMs: 0,
+                captureToResultMs: 0,
+                skeletonRenderMs: 0,
+                resultAgeMs: 0,
+                lastResultPerfMs: 0,
+                lastDebugW: 0,
+                lastDebugH: 0,
                 poseToSendMs: 0,
                 latencyEcho: null,
                 detectedBodies: 0,
@@ -1917,6 +1932,17 @@
                 lastMovement: '-',
                 falseTriggersBlocked: 0,
                 trackingLossCount: 0,
+                jumpDiag: {
+                    verticalDisp: 0,
+                    velocity: 0,
+                    liftThreshold: 0.088,
+                    velThreshold: 0.56,
+                    state: 'NEUTRAL',
+                    detectedAt: 0,
+                    sentAt: 0,
+                    tvReceivedAt: 0,
+                    lastDiscardReason: '-'
+                },
                 // Calibração mínima do grupo (0: Em pé, 1: Esquerda, 2: Direita, 3: Agachar, 4: Pular, 5: Concluída)
                 calStep: 0,
                 tracks: []
@@ -2028,6 +2054,16 @@
                     calibrated: false,
                     lastEvalMs: 0,
                     recentPeakUpVel: 0,
+                    // Perfil individual aprendido na calibração e compartilhado integralmente com o gameplay
+                    jumpProfile: {
+                        calibrated: false,
+                        learnedLift: 0.13,
+                        learnedVel: 0.92,
+                        liftThreshold: 0.088,
+                        velThreshold: 0.56
+                    },
+                    curJumpPeakLift: 0,
+                    curJumpPeakVel: 0,
                     // Máquina de estados de salto: NEUTRAL | PREPARING | ASCENDING | AIRBORNE | LANDING | COOLDOWN
                     jumpState: 'NEUTRAL',
                     jumpPrepSince: 0,
@@ -2055,8 +2091,16 @@
                 };
             }
 
+            function nextCalibrationId() {
+                motionState.calibrationSeq++;
+                motionState.calibrationId = 'cal_' + Date.now().toString(36) + '_' + motionState.calibrationSeq;
+                motionState.calCompleteEmittedId = '';
+                motionState.autoStartAcked = false;
+            }
+
             function resetMotionTracks(count) {
                 motionState.targetPlayers = Math.max(1, Math.min(3, Number(count) || 1));
+                nextCalibrationId();
                 motionState.tracks = [];
                 for (let i = 1; i <= motionState.targetPlayers; i++) {
                     motionState.tracks.push(createTrack(i, motionState.targetPlayers));
@@ -2067,6 +2111,7 @@
             resetMotionTracks(1);
 
             function repeatCalibration() {
+                nextCalibrationId();
                 motionState.tracks.forEach(tr => {
                     tr.calStep = 0;
                     tr.calStandFrames = 0;
@@ -2078,6 +2123,15 @@
                     tr.laneConfirmDir = null;
                     tr.laneConfirmFrames = 0;
                     tr.recentPeakUpVel = 0;
+                    tr.curJumpPeakLift = 0;
+                    tr.curJumpPeakVel = 0;
+                    tr.jumpProfile = {
+                        calibrated: false,
+                        learnedLift: 0.13,
+                        learnedVel: 0.92,
+                        liftThreshold: 0.088,
+                        velThreshold: 0.56
+                    };
                 });
                 updateCalBarUI();
                 publishMotionStatus();
@@ -2295,66 +2349,99 @@
                 return poses;
             }
 
-            // Desenha esqueleto humano completo alinhado exatamente ao object-fit: cover do vídeo!
-            function drawSkeletonOverlay(poses) {
+            // Desenha esqueleto humano imediato sobre o vídeo sem realocar GPU do canvas a cada frame e sem desenhar dados obsoletos!
+            function drawSkeletonOverlay(poses, resultPerfMs) {
                 if (!motDebugCtx || !motDebugCanvas) return;
-                const dw = motDebugCanvas.width = motDebugCanvas.clientWidth || 320;
-                const dh = motDebugCanvas.height = motDebugCanvas.clientHeight || 240;
+                const tRender0 = performance.now();
+                const dw = motDebugCanvas.clientWidth || 320;
+                const dh = motDebugCanvas.clientHeight || 240;
+                // Evita realocação do buffer GPU do canvas a cada frame (grande causador de lag visual no celular)
+                if (dw !== motionState.lastDebugW || dh !== motionState.lastDebugH) {
+                    motDebugCanvas.width = dw;
+                    motDebugCanvas.height = dh;
+                    motionState.lastDebugW = dw;
+                    motionState.lastDebugH = dh;
+                }
                 motDebugCtx.clearRect(0, 0, dw, dh);
 
-                const vw = motVideo.videoWidth || 480;
-                const vh = motVideo.videoHeight || 360;
+                // Nunca desenha landmarks antigos (>120ms) como se fossem atuais
+                const ageMs = typeof resultPerfMs === 'number' ? Math.max(0, tRender0 - resultPerfMs) : 0;
+                motionState.resultAgeMs = Number(ageMs.toFixed(1));
+                if (!poses || poses.length === 0 || ageMs > 120) {
+                    motionState.skeletonRenderMs = Number((performance.now() - tRender0).toFixed(2));
+                    return;
+                }
+
+                const vw = motVideo.videoWidth || 320;
+                const vh = motVideo.videoHeight || 240;
                 const scale = Math.max(dw / vw, dh / vh);
                 const dispW = vw * scale;
                 const dispH = vh * scale;
                 const offX = (dw - dispW) * 0.5;
                 const offY = (dh - dispH) * 0.5;
 
-                // O canvas já possui CSS transform: scaleX(-1) igual ao vídeo, então usamos x direto!
-                const mapPt = (pt) => ({ x: offX + pt.x * dispW, y: offY + pt.y * dispH, v: pt.visibility ?? 0 });
+                // O canvas já possui CSS transform: scaleX(-1) igual ao vídeo, então usamos x direto (zero suavização artificial nos palitos!)
+                for (let pi = 0; pi < poses.length; pi++) {
+                    const lm = poses[pi].landmarks;
+                    if (!lm) continue;
 
-                if (!poses || poses.length === 0) return;
-
-                poses.forEach((pose) => {
-                    const lm = pose.landmarks;
-                    if (!lm) return;
-
-                    motDebugCtx.lineWidth = 3.5;
+                    motDebugCtx.lineWidth = 3;
                     motDebugCtx.lineCap = 'round';
                     for (let c = 0; c < POSE_CONNECTIONS.length; c++) {
-                        const [aIdx, bIdx] = POSE_CONNECTIONS[c];
-                        const a = mapPt(lm[aIdx]);
-                        const b = mapPt(lm[bIdx]);
-                        if (a.v < 0.38 || b.v < 0.38) continue;
-                        motDebugCtx.strokeStyle = (a.v >= 0.6 && b.v >= 0.6) ? '#48C995' : '#FFC83D';
+                        const aLm = lm[POSE_CONNECTIONS[c][0]];
+                        const bLm = lm[POSE_CONNECTIONS[c][1]];
+                        const av = aLm.visibility ?? 0;
+                        const bv = bLm.visibility ?? 0;
+                        if (av < 0.38 || bv < 0.38) continue;
+                        motDebugCtx.strokeStyle = (av >= 0.6 && bv >= 0.6) ? '#48C995' : '#FFC83D';
                         motDebugCtx.beginPath();
-                        motDebugCtx.moveTo(a.x, a.y);
-                        motDebugCtx.lineTo(b.x, b.y);
+                        motDebugCtx.moveTo(offX + aLm.x * dispW, offY + aLm.y * dispH);
+                        motDebugCtx.lineTo(offX + bLm.x * dispW, offY + bLm.y * dispH);
                         motDebugCtx.stroke();
                     }
 
                     for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
-                        const pt = mapPt(lm[POSE_KEYPOINTS[k]]);
-                        if (pt.v < 0.38) continue;
-                        motDebugCtx.fillStyle = pt.v >= 0.6 ? '#48C995' : '#FFC83D';
-                        motDebugCtx.strokeStyle = '#0b1c26';
-                        motDebugCtx.lineWidth = 2;
+                        const pt = lm[POSE_KEYPOINTS[k]];
+                        const pv = pt.visibility ?? 0;
+                        if (pv < 0.38) continue;
+                        motDebugCtx.fillStyle = pv >= 0.6 ? '#48C995' : '#FFC83D';
                         motDebugCtx.beginPath();
-                        motDebugCtx.arc(pt.x, pt.y, pt.v >= 0.6 ? 5.5 : 4, 0, Math.PI * 2);
+                        motDebugCtx.arc(offX + pt.x * dispW, offY + pt.y * dispH, pv >= 0.6 ? 4.5 : 3.5, 0, Math.PI * 2);
                         motDebugCtx.fill();
-                        motDebugCtx.stroke();
                     }
-                });
+                }
+                motionState.skeletonRenderMs = Number((performance.now() - tRender0).toFixed(2));
             }
 
-            // Filtro adaptativo leve: amortece ruído quando parado e responde instantaneamente (alpha 0.84) em movimentos reais!
+            function clampVal(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+            // Aplica aprendizado controlado da amplitude/velocidade natural do salto do próprio jogador
+            function applyLearnedJumpProfile(tr, peakLift, peakVel, isInitialCal) {
+                const jp = tr.jumpProfile;
+                if (peakLift < 0.072 || peakVel < 0.50) return false;
+                if (isInitialCal || !jp.calibrated) {
+                    jp.learnedLift = peakLift;
+                    jp.learnedVel = peakVel;
+                    jp.calibrated = true;
+                } else {
+                    // Adaptação controlada: acompanha variações naturais sem jamais deixar ruído derrubar o limiar
+                    jp.learnedLift = jp.learnedLift * 0.85 + peakLift * 0.15;
+                    jp.learnedVel = jp.learnedVel * 0.85 + peakVel * 0.15;
+                }
+                // Reconhece saltos iguais ou ligeiramente menores (~65%) que o salto confortável calibrado, dentro de faixa segura anti-ruído
+                jp.liftThreshold = Number(clampVal(jp.learnedLift * 0.65, 0.072, 0.130).toFixed(3));
+                jp.velThreshold = Number(clampVal(jp.learnedVel * 0.62, 0.48, 0.82).toFixed(2));
+                return true;
+            }
+
+            // Filtro adaptativo leve: amortece ruído quando parado e acompanha instantaneamente (alpha 0.88) em movimentos rápidos!
             function adaptSmooth(prev, raw, deadband, fastThresh) {
                 const diff = Math.abs(raw - prev);
-                const alpha = diff >= fastThresh ? 0.84 : (diff <= deadband ? 0.30 : 0.58);
+                const alpha = diff >= fastThresh ? 0.88 : (diff <= deadband ? 0.34 : 0.64);
                 return prev * (1 - alpha) + raw * alpha;
             }
 
-            // Avalia movimentos com máquina de 6 estados de pulo funcionando COM ou SEM os pés/quadris visíveis
+            // Avalia movimentos com lógica UNIFICADA entre calibração e gameplay, usando parâmetros individuais aprendidos
             function evaluateTrackMovements(tr, d, nowMs) {
                 const emitted = [];
                 const ref = Math.max(0.10, tr.torsoHeight);
@@ -2365,14 +2452,16 @@
                 const prevX = tr.smoothX;
                 const prevShoulderY = tr.smoothShoulderY;
                 const prevNoseY = tr.smoothNoseY;
+                const prevHipY = tr.smoothHipY;
+                const prevKneeY = tr.smoothKneeY;
 
-                tr.smoothX = adaptSmooth(tr.smoothX, d.centerX, 0.006, 0.025);
-                tr.smoothShoulderY = adaptSmooth(tr.smoothShoulderY, d.shoulderY, 0.005, 0.022);
-                tr.smoothLShY = adaptSmooth(tr.smoothLShY, d.lShY ?? d.shoulderY, 0.005, 0.022);
-                tr.smoothRShY = adaptSmooth(tr.smoothRShY, d.rShY ?? d.shoulderY, 0.005, 0.022);
-                tr.smoothNoseY = adaptSmooth(tr.smoothNoseY, d.noseY, 0.005, 0.022);
-                tr.smoothHipY = adaptSmooth(tr.smoothHipY, d.hipY, 0.006, 0.024);
-                tr.smoothKneeY = adaptSmooth(tr.smoothKneeY, d.kneeY, 0.006, 0.026);
+                tr.smoothX = adaptSmooth(tr.smoothX, d.centerX, 0.005, 0.020);
+                tr.smoothShoulderY = adaptSmooth(tr.smoothShoulderY, d.shoulderY, 0.004, 0.016);
+                tr.smoothLShY = adaptSmooth(tr.smoothLShY, d.lShY ?? d.shoulderY, 0.004, 0.016);
+                tr.smoothRShY = adaptSmooth(tr.smoothRShY, d.rShY ?? d.shoulderY, 0.004, 0.016);
+                tr.smoothNoseY = adaptSmooth(tr.smoothNoseY, d.noseY, 0.004, 0.016);
+                tr.smoothHipY = adaptSmooth(tr.smoothHipY, d.hipY, 0.005, 0.018);
+                tr.smoothKneeY = adaptSmooth(tr.smoothKneeY, d.kneeY, 0.005, 0.020);
 
                 const noseLift = (tr.baseNoseY - tr.smoothNoseY) / ref;
                 const shoulderLift = (tr.baseShoulderY - tr.smoothShoulderY) / ref;
@@ -2380,9 +2469,17 @@
                 const rShLift = (tr.baseRShY - tr.smoothRShY) / ref;
                 const hipLift = d.hipsVisible ? ((tr.baseHipY - tr.smoothHipY) / ref) : shoulderLift;
 
+                // Deslocamento vertical combinado (quadris + tronco + cabeça quando quadris visíveis; tronco + cabeça sem pés/quadris)
+                const bodyLift = d.hipsVisible
+                    ? (shoulderLift * 0.42 + noseLift * 0.28 + hipLift * 0.30)
+                    : (shoulderLift * 0.55 + noseLift * 0.45);
+
                 const rawNoseLift = (tr.baseNoseY - d.noseY) / ref;
                 const rawShoulderLift = (tr.baseShoulderY - d.shoulderY) / ref;
                 const rawHipLift = d.hipsVisible ? ((tr.baseHipY - d.hipY) / ref) : rawShoulderLift;
+                const rawBodyLift = d.hipsVisible
+                    ? (rawShoulderLift * 0.42 + rawNoseLift * 0.28 + rawHipLift * 0.30)
+                    : (rawShoulderLift * 0.55 + rawNoseLift * 0.45);
 
                 const shoulderDrop = (tr.smoothShoulderY - tr.baseShoulderY) / ref;
                 const noseDrop = (tr.smoothNoseY - tr.baseNoseY) / ref;
@@ -2394,24 +2491,28 @@
                 const lateralNorm = (tr.smoothX - tr.baseCenterX) / sw;
                 const rawLateralNorm = (d.centerX - tr.baseCenterX) / sw;
 
-                // Velocidades instantâneas normalizadas (unidades de tronco/seg)
+                // Velocidades verticais normalizadas (unidades de tronco/seg)
                 const upVelSh = ((prevShoulderY - tr.smoothShoulderY) / ref) / dtSec;
                 const upVelNose = ((prevNoseY - tr.smoothNoseY) / ref) / dtSec;
-                const upVel = Math.min(upVelSh, upVelNose * 1.15);
+                const upVelHip = d.hipsVisible ? (((prevHipY - tr.smoothHipY) / ref) / dtSec) : upVelSh;
+                const upVel = Math.min(d.hipsVisible ? (upVelSh * 0.55 + upVelHip * 0.45) : upVelSh, upVelNose * 1.18);
                 const downVel = Math.min(-upVelSh, -upVelNose * 1.15);
                 const latVel = Math.abs(((tr.smoothX - prevX) / sw) / dtSec);
 
-                tr.recentPeakUpVel = Math.max(upVel, (tr.recentPeakUpVel || 0) * Math.pow(0.55, dtSec * 30));
+                // Extensão de joelhos (sinal auxiliar positivo quando joelhos estão visíveis, nunca obrigatório!)
+                const kneeUpVel = d.kneeVis >= 0.45 ? (((prevKneeY - tr.smoothKneeY) / ref) / dtSec) : 0;
+                const kneeAssist = d.kneeVis >= 0.45 && kneeUpVel >= 0.45;
+
+                tr.recentPeakUpVel = Math.max(upVel, (tr.recentPeakUpVel || 0) * Math.pow(0.58, dtSec * 30));
 
                 // Adaptação sutil de referência SOMENTE quando completamente imóvel em NEUTRAL
                 if (tr.calibrated &&
                     tr.jumpState === 'NEUTRAL' &&
                     tr.duckState === 'NEUTRAL' &&
                     tr.laneState === 'NEUTRAL' &&
-                    Math.abs(upVelSh) < 0.20 &&
-                    latVel < 0.30 &&
-                    Math.abs(shoulderLift) < 0.06 &&
-                    Math.abs(noseLift) < 0.06 &&
+                    Math.abs(upVelSh) < 0.18 &&
+                    latVel < 0.28 &&
+                    Math.abs(bodyLift) < 0.045 &&
                     Math.abs(lateralNorm) < 0.12) {
                     tr.baseShoulderY = tr.baseShoulderY * 0.996 + tr.smoothShoulderY * 0.004;
                     tr.baseLShY = tr.baseLShY * 0.996 + tr.smoothLShY * 0.004;
@@ -2420,86 +2521,135 @@
                     if (d.hipsVisible) tr.baseHipY = tr.baseHipY * 0.996 + tr.smoothHipY * 0.004;
                 }
 
-                // 1) MÁQUINA DE 6 ESTADOS DE PULO (NEUTRAL -> PREPARING -> ASCENDING -> AIRBORNE -> LANDING -> COOLDOWN)
-                // Rejeita levantar braços/encolher ombros (exige cabeça subindo junto com ombros: noseLift >= shoulderLift*0.62),
-                // rejeita inclinação lateral (exige simetria bilateral dos ombros), e rejeita esticar coluna devagar (exige velocidade impulsiva).
-                const symmetricShouldersUp = Math.min(lShLift, rShLift) >= 0.10 && Math.abs(lShLift - rShLift) <= 0.18;
-                const headFollowsShoulders = noseLift >= 0.15 && rawNoseLift >= 0.13 && noseLift >= shoulderLift * 0.62;
-                const shouldersElevated = shoulderLift >= 0.16 && rawShoulderLift >= 0.14;
-                const hipsCoherent = !d.hipsVisible || (hipLift >= 0.11 && rawHipLift >= 0.09);
-                const notDeepLeaning = Math.abs(lateralNorm) < 0.34;
-                const wholeBodyJumpPose = d.confidence >= 0.50 &&
-                    headFollowsShoulders &&
-                    shouldersElevated &&
-                    symmetricShouldersUp &&
-                    hipsCoherent &&
-                    notDeepLeaning;
+                // 1) MÁQUINA DE 6 ESTADOS DE PULO (MESMA LÓGICA E MESMOS LIMIARES NA CALIBRAÇÃO E NO GAMEPLAY!)
+                const jp = tr.jumpProfile;
+                const liftTh = jp.liftThreshold;
+                const velTh = kneeAssist ? (jp.velThreshold * 0.88) : jp.velThreshold;
 
-                const prepImpulse = d.confidence >= 0.50 &&
-                    notDeepLeaning &&
-                    ((upVel >= 0.80 && noseLift >= 0.05 && shoulderLift >= 0.05 && noseLift >= shoulderLift * 0.55 && Math.abs(lShLift - rShLift) <= 0.18) ||
-                     (shoulderDrop >= 0.04 && shoulderDrop < 0.19 && noseDrop >= 0.03));
+                const symmetricShouldersUp = Math.min(lShLift, rShLift) >= (liftTh * 0.52) && Math.abs(lShLift - rShLift) <= 0.22;
+                const headFollowsShoulders = noseLift >= (liftTh * 0.78) && rawNoseLift >= (liftTh * 0.68) && noseLift >= (shoulderLift * 0.58);
+                const bodyElevated = bodyLift >= liftTh && rawBodyLift >= (liftTh * 0.84);
+                const hipsCoherent = !d.hipsVisible || (hipLift >= (liftTh * 0.62) && rawHipLift >= (liftTh * 0.52));
+
+                const wholeBodyJumpPose = d.confidence >= 0.48 &&
+                    bodyElevated &&
+                    headFollowsShoulders &&
+                    symmetricShouldersUp &&
+                    hipsCoherent;
+
+                const prepImpulse = d.confidence >= 0.48 &&
+                    ((upVel >= (velTh * 0.85) && bodyLift >= (liftTh * 0.35) && noseLift >= (shoulderLift * 0.52) && Math.abs(lShLift - rShLift) <= 0.22) ||
+                     (shoulderDrop >= 0.035 && shoulderDrop < 0.20 && noseDrop >= 0.025));
+
+                // Registra diagnóstico detalhado do motivo de descarte sempre que houver tentativa de subida
+                const recordDiscard = (why) => {
+                    if (tr.id === 1 && why) motionState.jumpDiag.lastDiscardReason = why;
+                };
+                if (!wholeBodyJumpPose && (bodyLift >= liftTh * 0.75 || upVel >= velTh)) {
+                    if (d.confidence < 0.48) recordDiscard('Confiança pose < 48%');
+                    else if (!headFollowsShoulders) recordDiscard('Cabeça não subiu c/ ombros (braço/encolher)');
+                    else if (!symmetricShouldersUp) recordDiscard('Ombros assimétricos (inclinação)');
+                    else if (!hipsCoherent) recordDiscard('Quadris não acompanharam subida');
+                    else if (rawBodyLift < liftTh * 0.84) recordDiscard('Pico isolado de 1 frame');
+                    else recordDiscard(`Abaixo do limiar (${bodyLift.toFixed(2)} < ${liftTh.toFixed(2)})`);
+                } else if (wholeBodyJumpPose && tr.recentPeakUpVel < velTh) {
+                    recordDiscard(`Velocidade lenta (${tr.recentPeakUpVel.toFixed(2)} < ${velTh.toFixed(2)})`);
+                }
 
                 if (tr.jumpState === 'COOLDOWN') {
-                    if (nowMs >= tr.jumpCooldownUntil && shoulderLift < 0.09 && noseLift < 0.09) {
+                    if (nowMs >= tr.jumpCooldownUntil && bodyLift < (liftTh * 0.55)) {
                         tr.jumpState = 'NEUTRAL';
                     }
                 } else if (tr.jumpState === 'LANDING') {
-                    if (shoulderLift < 0.08 && noseLift < 0.08) {
+                    if (bodyLift < (liftTh * 0.50)) {
+                        // Aprende/adapta o perfil de pulo com a amplitude real medida no salto concluído
+                        if (tr.curJumpPeakLift >= 0.072 && tr.curJumpPeakVel >= 0.50) {
+                            applyLearnedJumpProfile(tr, tr.curJumpPeakLift, tr.curJumpPeakVel, tr.calStep === 4);
+                        }
+                        tr.curJumpPeakLift = 0;
+                        tr.curJumpPeakVel = 0;
                         tr.jumpState = 'COOLDOWN';
-                        tr.jumpCooldownUntil = nowMs + 260;
+                        tr.jumpCooldownUntil = nowMs + 220;
                     }
                 } else if (tr.jumpState === 'AIRBORNE') {
-                    if ((shoulderLift < 0.09 && noseLift < 0.09) || (nowMs - tr.airborneSince > 900)) {
+                    if (bodyLift > tr.curJumpPeakLift) tr.curJumpPeakLift = bodyLift;
+                    if (tr.recentPeakUpVel > tr.curJumpPeakVel) tr.curJumpPeakVel = tr.recentPeakUpVel;
+                    if (bodyLift < (liftTh * 0.55) || (nowMs - tr.airborneSince > 850)) {
                         tr.jumpState = 'LANDING';
                     }
                 } else if (tr.jumpState === 'ASCENDING') {
-                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
+                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= velTh) {
                         emitted.push('JUMP');
+                        tr.duckState = 'NEUTRAL'; // Cancela qualquer preparo de agachamento (flexão pré-salto)
+                        tr.curJumpPeakLift = bodyLift;
+                        tr.curJumpPeakVel = tr.recentPeakUpVel;
+                        if (tr.calStep === 4) {
+                            applyLearnedJumpProfile(tr, Math.max(bodyLift, liftTh * 1.15), tr.recentPeakUpVel, true);
+                        }
                         tr.jumpState = 'AIRBORNE';
                         tr.airborneSince = nowMs;
-                    } else if (nowMs - tr.jumpPrepSince > 240 || upVelSh < -0.35) {
+                    } else if (nowMs - tr.jumpPrepSince > 250 || upVelSh < -0.35) {
                         motionState.falseTriggersBlocked++;
+                        recordDiscard(upVelSh < -0.35 ? 'Subida abortada/spike' : 'Timeout ASCENDING');
                         tr.jumpState = 'NEUTRAL';
                     }
                 } else if (tr.jumpState === 'PREPARING') {
-                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
+                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= velTh) {
                         tr.jumpState = 'ASCENDING';
                         emitted.push('JUMP');
+                        tr.duckState = 'NEUTRAL';
+                        tr.curJumpPeakLift = bodyLift;
+                        tr.curJumpPeakVel = tr.recentPeakUpVel;
+                        if (tr.calStep === 4) {
+                            applyLearnedJumpProfile(tr, Math.max(bodyLift, liftTh * 1.15), tr.recentPeakUpVel, true);
+                        }
                         tr.jumpState = 'AIRBORNE';
                         tr.airborneSince = nowMs;
-                    } else if (upVel >= 0.55 && shoulderLift >= 0.09 && noseLift >= 0.08 && Math.abs(lShLift - rShLift) <= 0.18) {
+                    } else if (upVel >= (velTh * 0.65) && bodyLift >= (liftTh * 0.55) && noseLift >= (shoulderLift * 0.55) && Math.abs(lShLift - rShLift) <= 0.22) {
                         tr.jumpState = 'ASCENDING';
-                    } else if (nowMs - tr.jumpPrepSince > 300) {
-                        if (shoulderLift > 0.06) motionState.falseTriggersBlocked++;
+                    } else if (nowMs - tr.jumpPrepSince > 320) {
+                        if (bodyLift > 0.045) {
+                            motionState.falseTriggersBlocked++;
+                            recordDiscard('Preparação sem decolagem');
+                        }
                         tr.jumpState = 'NEUTRAL';
                     }
                 } else { // NEUTRAL
-                    if (tr.duckState === 'NEUTRAL') {
-                        if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
-                            // Confirma coerência no próximo frame (33ms) para bloquear spikes de 1 frame
+                    // IMPORTANTE: NÃO bloqueia pulo se duckState === 'PREPARING' (flexão natural de joelhos antes do salto!)
+                    if (tr.duckState !== 'DUCKING') {
+                        if (wholeBodyJumpPose && tr.recentPeakUpVel >= velTh) {
                             tr.jumpState = 'ASCENDING';
                             tr.jumpPrepSince = nowMs;
                         } else if (prepImpulse) {
                             tr.jumpState = 'PREPARING';
                             tr.jumpPrepSince = nowMs;
                         }
+                    } else if (wholeBodyJumpPose) {
+                        recordDiscard('Bloqueado: agachado (DUCKING)');
                     }
+                }
+
+                if (tr.id === 1) {
+                    motionState.jumpDiag.verticalDisp = Number(bodyLift.toFixed(3));
+                    motionState.jumpDiag.velocity = Number(upVel.toFixed(2));
+                    motionState.jumpDiag.liftThreshold = jp.liftThreshold;
+                    motionState.jumpDiag.velThreshold = jp.velThreshold;
+                    motionState.jumpDiag.state = tr.jumpState;
                 }
 
                 // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (funciona com tronco superior: cabeça + ambos os ombros descem simetricamente)
                 const symmetricShouldersDown = Math.min(lShDrop, rShDrop) >= 0.14 && Math.abs(lShDrop - rShDrop) <= 0.20;
-                const duckPose = d.confidence >= 0.50 &&
+                const duckPose = d.confidence >= 0.48 &&
                     shoulderDrop >= 0.22 &&
                     noseDrop >= 0.20 &&
                     rawShoulderDrop >= 0.19 &&
                     rawNoseDrop >= 0.17 &&
                     symmetricShouldersDown &&
-                    Math.abs(lateralNorm) < 0.35;
-                const duckPrep = d.confidence >= 0.50 &&
-                    downVel >= 0.80 &&
-                    shoulderDrop >= 0.08 &&
-                    noseDrop >= 0.07 &&
+                    Math.abs(lateralNorm) < 0.38;
+                const duckPrep = d.confidence >= 0.48 &&
+                    downVel >= 0.85 &&
+                    shoulderDrop >= 0.11 &&
+                    noseDrop >= 0.10 &&
                     Math.abs(lShDrop - rShDrop) <= 0.20;
 
                 if (tr.duckState === 'COOLDOWN') {
@@ -2507,13 +2657,13 @@
                 } else if (tr.duckState === 'DUCKING') {
                     if (shoulderDrop < 0.11) {
                         tr.duckState = 'COOLDOWN';
-                        tr.duckCooldownUntil = nowMs + 280;
+                        tr.duckCooldownUntil = nowMs + 260;
                     }
                 } else if (tr.duckState === 'PREPARING') {
                     if (duckPose) {
                         tr.duckState = 'DUCKING';
                         emitted.push('DUCK');
-                    } else if (nowMs - tr.duckPrepSince > 280) {
+                    } else if (nowMs - tr.duckPrepSince > 260) {
                         motionState.falseTriggersBlocked++;
                         tr.duckState = 'NEUTRAL';
                     }
@@ -2572,7 +2722,7 @@
                 'Incline para a ESQUERDA ⬅️',
                 'Incline para a DIREITA ➡️',
                 'AGACHE / abaixe o tronco ⬇️',
-                'PULE uma vez (não precisa mostrar os pés) ⬆️',
+                'Dê um PULO confortável e natural ⬆️',
                 'Calibrado ✓'
             ];
 
@@ -2644,22 +2794,31 @@
                                 }
                                 updateCalBarUI();
 
+                                if (mv === 'JUMP' && tr.id === 1) {
+                                    motionState.jumpDiag.detectedAt = Date.now();
+                                    motionState.jumpDiag.lastDiscardReason = 'OK (detectado)';
+                                }
+
                                 if (motionState.phase === 'PLAYING' && tr.calibrated) {
                                     motionState.eventSeq++;
                                     const sendPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : nowMs;
                                     motionState.poseToSendMs = Number(Math.max(0.1, sendPerf - (detectEndPerfMs || sendPerf)).toFixed(1));
+                                    const sentTs = Date.now();
+                                    if (mv === 'JUMP' && tr.id === 1) motionState.jumpDiag.sentAt = sentTs;
                                     sendMotionMsg({
                                         type: 'MOTION_EVENT',
                                         playerId: tr.id,
                                         movement: mv,
                                         confidence: Number(tr.confidence.toFixed(2)),
-                                        timestamp: Date.now(),
+                                        timestamp: sentTs,
                                         seq: motionState.eventSeq,
                                         trackingStatus: 'TRACKING',
                                         framingMode: tr.framing,
                                         captureToPoseMs: motionState.captureToPoseMs,
                                         poseToSendMs: motionState.poseToSendMs
                                     }, 0);
+                                } else if (mv === 'JUMP' && tr.id === 1 && tr.calibrated && motionState.phase !== 'PLAYING') {
+                                    motionState.jumpDiag.lastDiscardReason = `Fase local=${motionState.phase}`;
                                 }
                             });
                         }
@@ -2713,7 +2872,9 @@
                 const anyClipped = tracks.some(t => t.detected && t.edgeClipped);
                 const allReady = tracks.every(t => t.calibrated && t.detected && t.ready) && !tooClosePair && avgConf >= 0.50;
 
-                let guidance = 'Calibração aprovada! Partida liberada na TV.';
+                let guidance = motionState.autoStartAcked
+                    ? '✅ Calibração aprovada! O jogo está começando na TV...'
+                    : '✅ Calibração aprovada! Iniciando partida na TV...';
                 if (motionState.modelStatus === 'INICIALIZANDO_RECONHECIMENTO') {
                     guidance = 'Câmera ativa. Carregando modelo MediaPipe Pose...';
                 } else if (motionState.modelStatus === 'ERRO') {
@@ -2745,10 +2906,34 @@
                 const gEl = document.getElementById('mot-guidance');
                 if (gEl) { gEl.innerText = guidance; gEl.classList.toggle('ok', allReady); }
 
+                // Dispara evento explícito de calibração concluída uma única vez por calibrationId para início automático na TV
+                if (allReady && motionState.calCompleteEmittedId !== motionState.calibrationId) {
+                    motionState.calCompleteEmittedId = motionState.calibrationId;
+                    sendMotionMsg({
+                        type: 'MOTION_CALIBRATION_COMPLETE',
+                        calibrationId: motionState.calibrationId,
+                        allReady: true,
+                        framingMode: motionState.framingMode,
+                        guidance,
+                        confidence: avgConf,
+                        players: tracks.map(t => ({
+                            id: t.id,
+                            detected: t.detected,
+                            ready: t.ready,
+                            calibrated: t.calibrated,
+                            calStep: t.calStep,
+                            framing: t.framing,
+                            jumpThreshold: t.jumpProfile.liftThreshold
+                        })),
+                        ts: Date.now()
+                    }, 1);
+                }
+
                 if (motionState.phase === 'CALIBRATION' && nowMs - motionState.lastCalSentAt >= 150) {
                     motionState.lastCalSentAt = nowMs;
                     sendMotionMsg({
                         type: 'MOTION_CALIBRATION',
+                        calibrationId: motionState.calibrationId,
                         allReady,
                         framingMode: motionState.framingMode,
                         guidance,
@@ -2772,30 +2957,38 @@
                         type: 'MOTION_TRACKING',
                         framingMode: motionState.framingMode,
                         warning: tracks.some(t => !t.detected)
-                            ? ' Enquadre cabeça e ombros na câmera.'
+                            ? 'Enquadre cabeça e ombros na câmera.'
                             : (tooClosePair ? 'Separem-se um pouco.' : null),
                         players: tracks.map(t => ({ id: t.id, tracked: t.detected, framing: t.framing })),
                         ts: Date.now()
                     }, 0);
                 }
 
-                if (nowMs - motionState.lastDiagUpdateAt >= 280) {
+                if (nowMs - motionState.lastDiagUpdateAt >= 260) {
                     motionState.lastDiagUpdateAt = nowMs;
                     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
                     const frameTag = motionState.framingMode === 'FULL_BODY' ? 'Corpo' : (motionState.framingMode === 'UPPER_BODY' ? 'Tronco' : '-');
                     const le = motionState.latencyEcho;
                     const estTotal = le && le.totalMs
                         ? `${le.totalMs}ms (P:${motionState.captureToPoseMs} R:${le.sendToReceiveMs || 0})`
-                        : `${Math.round(motionState.captureToPoseMs + motionState.poseToSendMs)}ms local`;
+                        : `${Math.round(motionState.captureToPoseMs + motionState.poseToSendMs)}ms`;
+                    const jd = motionState.jumpDiag;
+                    const fmtRel = (ts) => ts ? String(ts % 100000) : '-';
                     setTxt('diag-cam', motionState.cameraStatus);
                     setTxt('diag-res', `${motVideo.videoWidth || 0}x${motVideo.videoHeight || 0}`);
                     setTxt('diag-cam-fps', motionState.camFps);
                     setTxt('diag-proc-fps', motionState.procFps);
+                    setTxt('diag-infer', `${motionState.avgInferMs}ms / ${motionState.captureToResultMs}ms`);
+                    setTxt('diag-skel', `${motionState.skeletonRenderMs}ms / ${motionState.resultAgeMs}ms`);
                     setTxt('diag-model', motionState.modelStatus);
                     setTxt('diag-bodies', motionState.detectedBodies);
-                    setTxt('diag-landmarks', `${motionState.availableLandmarks}/15 (${frameTag})`);
+                    setTxt('diag-landmarks', `${motionState.availableLandmarks}/15 ${frameTag}`);
                     setTxt('diag-conf', Math.round(motionState.avgConfidence * 100) + '%');
                     setTxt('diag-last-move', motionState.lastMovement);
+                    setTxt('diag-jump-mv', `${jd.verticalDisp.toFixed(2)} / ${jd.velocity.toFixed(2)}`);
+                    setTxt('diag-jump-st', `${jd.liftThreshold.toFixed(3)} | ${jd.state}`);
+                    setTxt('diag-jump-ts', `${fmtRel(jd.detectedAt)}/${fmtRel(jd.sentAt)}/${fmtRel(jd.tvReceivedAt)}`);
+                    setTxt('diag-jump-why', jd.lastDiscardReason || '-');
                     setTxt('diag-latency', estTotal);
                     setTxt('diag-false', motionState.falseTriggersBlocked);
                     setTxt('diag-lost', motionState.trackingLossCount);
@@ -2838,8 +3031,8 @@
                     const stream = await navigator.mediaDevices.getUserMedia({
                         video: {
                             facingMode: motionState.facingMode,
-                            width: { ideal: 480 },
-                            height: { ideal: 360 },
+                            width: { ideal: 320 },
+                            height: { ideal: 240 },
                             frameRate: { ideal: 30, max: 30 }
                         },
                         audio: false
@@ -2888,19 +3081,18 @@
                     motionState.camFrames = 0;
                     motionState.procFrames = 0;
 
-                    const loop = (nowMs) => {
-                        if (!motionState.cameraRunning) return;
+                    const processNewestFrame = (nowMs, frameMeta) => {
+                        if (!motionState.cameraRunning || motionState.isInferring) return;
                         if (motVideo.readyState >= 2 && motVideo.videoWidth > 0) {
                             const curTime = motVideo.currentTime;
-                            // Processa estritamente o frame mais recente sem acumular fila
                             if (curTime !== motionState.lastVideoTime) {
                                 motionState.lastVideoTime = curTime;
                                 motionState.camFrames++;
-                                motionState.qualityFrameCounter++;
-                                if (motionState.qualityFrameCounter >= 15) {
-                                    motionState.qualityFrameCounter = 0;
-                                    motionState.cachedQuality = analyzeImageQuality();
-                                }
+                                motionState.isInferring = true;
+
+                                const capturePerf = (frameMeta && typeof frameMeta.presentationTime === 'number')
+                                    ? frameMeta.presentationTime
+                                    : performance.now();
 
                                 let realPoses = [];
                                 let detectEndPerf = performance.now();
@@ -2909,7 +3101,11 @@
                                         const t0 = performance.now();
                                         const res = motionState.poseLandmarker.detectForVideo(motVideo, t0);
                                         detectEndPerf = performance.now();
-                                        motionState.captureToPoseMs = Number((detectEndPerf - t0).toFixed(1));
+                                        const inferMs = detectEndPerf - t0;
+                                        motionState.captureToPoseMs = Number(inferMs.toFixed(1));
+                                        motionState.avgInferMs = Number((motionState.avgInferMs ? (motionState.avgInferMs * 0.8 + inferMs * 0.2) : inferMs).toFixed(1));
+                                        motionState.captureToResultMs = Number(Math.max(inferMs, detectEndPerf - capturePerf).toFixed(1));
+                                        motionState.lastResultPerfMs = detectEndPerf;
                                         realPoses = extractRealPoses(res ? res.landmarks : []);
                                         motionState.procFrames++;
                                     } catch (e) {
@@ -2918,8 +3114,20 @@
                                         motionState.errorMessage = 'Erro no frame MediaPipe: ' + (e && e.message ? e.message : 'desconhecido');
                                     }
                                 }
-                                drawSkeletonOverlay(realPoses);
+
+                                // 1º) Desenha o esqueleto IMEDIATAMENTE com os landmarks mais recentes (zero atraso por lógica/DOM!)
+                                drawSkeletonOverlay(realPoses, detectEndPerf);
+
+                                // 2º) Qualidade de imagem apenas a cada 15 frames (~2 Hz)
+                                motionState.qualityFrameCounter++;
+                                if (motionState.qualityFrameCounter >= 15) {
+                                    motionState.qualityFrameCounter = 0;
+                                    motionState.cachedQuality = analyzeImageQuality();
+                                }
+
+                                // 3º) Avalia movimentos e envia eventos classificados
                                 processPosesFrame(realPoses, motionState.cachedQuality, nowMs, detectEndPerf);
+                                motionState.isInferring = false;
                             }
                             if (nowMs - motionState.fpsWindowStart >= 1000) {
                                 motionState.camFps = motionState.camFrames;
@@ -2929,9 +3137,23 @@
                                 motionState.fpsWindowStart = nowMs;
                             }
                         }
-                        motionState.rafId = requestAnimationFrame(loop);
                     };
-                    motionState.rafId = requestAnimationFrame(loop);
+
+                    if (typeof motVideo.requestVideoFrameCallback === 'function') {
+                        const onVideoFrame = (nowMs, meta) => {
+                            if (!motionState.cameraRunning) return;
+                            processNewestFrame(nowMs, meta);
+                            motionState.vfcId = motVideo.requestVideoFrameCallback(onVideoFrame);
+                        };
+                        motionState.vfcId = motVideo.requestVideoFrameCallback(onVideoFrame);
+                    } else {
+                        const loop = (nowMs) => {
+                            if (!motionState.cameraRunning) return;
+                            processNewestFrame(nowMs, null);
+                            motionState.rafId = requestAnimationFrame(loop);
+                        };
+                        motionState.rafId = requestAnimationFrame(loop);
+                    }
                 } catch (err) {
                     motionState.cameraRunning = false;
                     motionState.recognitionActive = false;
@@ -2958,8 +3180,13 @@
             function stopMotionCamera() {
                 motionState.cameraRunning = false;
                 motionState.recognitionActive = false;
+                motionState.isInferring = false;
                 motionState.cameraStatus = 'DESATIVADA';
                 if (motionState.rafId) { cancelAnimationFrame(motionState.rafId); motionState.rafId = null; }
+                if (motionState.vfcId && motVideo && typeof motVideo.cancelVideoFrameCallback === 'function') {
+                    try { motVideo.cancelVideoFrameCallback(motionState.vfcId); } catch (_) {}
+                    motionState.vfcId = null;
+                }
                 if (motionState.stream) {
                     motionState.stream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
                     motionState.stream = null;
@@ -3027,11 +3254,34 @@
                 }
                 if (msg.type === 'MOTION_TIME_PING') {
                     if (msg.latencyEcho) motionState.latencyEcho = msg.latencyEcho;
+                    if (msg.lastEventAck && msg.lastEventAck.movement === 'JUMP' && msg.lastEventAck.tvReceivedAt) {
+                        motionState.jumpDiag.tvReceivedAt = msg.lastEventAck.tvReceivedAt;
+                        if (!msg.lastEventAck.accepted && msg.lastEventAck.reason) {
+                            motionState.jumpDiag.lastDiscardReason = msg.lastEventAck.reason;
+                        }
+                    }
                     sendMotionMsg({
                         type: 'MOTION_TIME_PONG',
                         tvSentAt: msg.tvSentAt,
                         phoneTs: Date.now()
                     }, 0);
+                    return;
+                }
+                if (msg.type === 'MOTION_EVENT_ACK') {
+                    if (msg.movement === 'JUMP') {
+                        motionState.jumpDiag.tvReceivedAt = msg.tvReceivedAt || Date.now();
+                        motionState.jumpDiag.lastDiscardReason = msg.accepted ? 'OK (TV executou)' : (msg.reason || 'TV descartou');
+                    }
+                    return;
+                }
+                if (msg.type === 'MOTION_AUTOSTART_ACK') {
+                    motionState.autoStartAcked = true;
+                    motionState.phase = 'PLAYING';
+                    const gEl = document.getElementById('mot-guidance');
+                    if (gEl) {
+                        gEl.classList.add('ok');
+                        gEl.innerText = '✅ Calibração aprovada! O jogo está começando na TV...';
+                    }
                     return;
                 }
                 if (msg.type === 'MOTION_RECALIBRATE') {
