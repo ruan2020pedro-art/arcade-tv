@@ -1886,6 +1886,7 @@
                 recognitionActive: false,
                 cameraStatus: 'DESATIVADA',      // DESATIVADA | SOLICITANDO_PERMISSAO | INICIALIZANDO_CAMERA | CAMERA_ATIVA | ERRO | RECONECTANDO
                 modelStatus: 'NAO_INICIADO',     // NAO_INICIADO | INICIALIZANDO_RECONHECIMENTO | RECONHECENDO | ERRO
+                modelDelegate: '-',
                 errorMessage: '',
                 facingMode: 'user',
                 stream: null,
@@ -2173,6 +2174,7 @@
                             minTrackingConfidence: 0.48
                         });
                         motionState.poseLandmarker = landmarker;
+                        motionState.modelDelegate = 'GPU';
                         motionState.appliedNumPoses = desiredPoses;
                         syncLandmarkerNumPoses();
                         motionState.modelStatus = 'RECONHECENDO';
@@ -2196,6 +2198,7 @@
                                 minTrackingConfidence: 0.48
                             });
                             motionState.poseLandmarker = landmarker;
+                            motionState.modelDelegate = 'CPU';
                             motionState.appliedNumPoses = desiredPoses;
                             syncLandmarkerNumPoses();
                             motionState.modelStatus = 'RECONHECENDO';
@@ -2349,7 +2352,11 @@
                 return poses;
             }
 
-            // Desenha esqueleto humano imediato sobre o vídeo sem realocar GPU do canvas a cada frame e sem desenhar dados obsoletos!
+            // Memória leve para compensação preditiva de atraso da inferência nos palitos do esqueleto (mantém os palitos colados ao corpo real!)
+            let prevSkelPoses = null;
+            let prevSkelPerfMs = 0;
+
+            // Desenha esqueleto humano imediato sobre o vídeo com compensação de latência da inferência, sem realocar GPU do canvas!
             function drawSkeletonOverlay(poses, resultPerfMs) {
                 if (!motDebugCtx || !motDebugCanvas) return;
                 const tRender0 = performance.now();
@@ -2368,48 +2375,78 @@
                 const ageMs = typeof resultPerfMs === 'number' ? Math.max(0, tRender0 - resultPerfMs) : 0;
                 motionState.resultAgeMs = Number(ageMs.toFixed(1));
                 if (!poses || poses.length === 0 || ageMs > 120) {
+                    prevSkelPoses = null;
                     motionState.skeletonRenderMs = Number((performance.now() - tRender0).toFixed(2));
                     return;
                 }
 
-                const vw = motVideo.videoWidth || 320;
-                const vh = motVideo.videoHeight || 240;
+                const vw = motVideo.videoWidth || 256;
+                const vh = motVideo.videoHeight || 192;
                 const scale = Math.max(dw / vw, dh / vh);
                 const dispW = vw * scale;
                 const dispH = vh * scale;
                 const offX = (dw - dispW) * 0.5;
                 const offY = (dh - dispH) * 0.5;
 
-                // O canvas já possui CSS transform: scaleX(-1) igual ao vídeo, então usamos x direto (zero suavização artificial nos palitos!)
+                // Compensa exatamente o tempo de inferência + filtro interno do MediaPipe (lead máximo 65ms, deslocamento máximo 5.5% da tela)
+                const dtSec = prevSkelPerfMs > 0 ? Math.max(0.014, Math.min(0.12, (tRender0 - prevSkelPerfMs) / 1000)) : 0.033;
+                const leadSec = Math.max(0.015, Math.min(0.068, ((motionState.avgInferMs || 28) + 22) / 1000));
+
+                const nextPrev = [];
                 for (let pi = 0; pi < poses.length; pi++) {
                     const lm = poses[pi].landmarks;
                     if (!lm) continue;
+                    const prevLm = (prevSkelPoses && prevSkelPoses[pi]) ? prevSkelPoses[pi] : null;
+                    const snap = [];
+
+                    const projected = new Array(33);
+                    for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
+                        const idx = POSE_KEYPOINTS[k];
+                        const cur = lm[idx];
+                        let px = cur.x;
+                        let py = cur.y;
+                        const pv = cur.visibility ?? 0;
+                        if (prevLm && prevLm[idx] && pv >= 0.45) {
+                            const vx = (cur.x - prevLm[idx].x) / dtSec;
+                            const vy = (cur.y - prevLm[idx].y) / dtSec;
+                            const speed = Math.hypot(vx, vy);
+                            // Deadband de ruído parado (< 0.14/s => 0 predição, sem tremedeira; movimento rápido => acompanha instantaneamente!)
+                            if (speed > 0.14) {
+                                const dx = Math.max(-0.055, Math.min(0.055, vx * leadSec));
+                                const dy = Math.max(-0.055, Math.min(0.055, vy * leadSec));
+                                px = Math.max(0, Math.min(1, cur.x + dx));
+                                py = Math.max(0, Math.min(1, cur.y + dy));
+                            }
+                        }
+                        projected[idx] = { x: offX + px * dispW, y: offY + py * dispH, v: pv };
+                        snap[idx] = { x: cur.x, y: cur.y };
+                    }
+                    nextPrev.push(snap);
 
                     motDebugCtx.lineWidth = 3;
                     motDebugCtx.lineCap = 'round';
                     for (let c = 0; c < POSE_CONNECTIONS.length; c++) {
-                        const aLm = lm[POSE_CONNECTIONS[c][0]];
-                        const bLm = lm[POSE_CONNECTIONS[c][1]];
-                        const av = aLm.visibility ?? 0;
-                        const bv = bLm.visibility ?? 0;
-                        if (av < 0.38 || bv < 0.38) continue;
-                        motDebugCtx.strokeStyle = (av >= 0.6 && bv >= 0.6) ? '#48C995' : '#FFC83D';
+                        const a = projected[POSE_CONNECTIONS[c][0]];
+                        const b = projected[POSE_CONNECTIONS[c][1]];
+                        if (!a || !b || a.v < 0.38 || b.v < 0.38) continue;
+                        motDebugCtx.strokeStyle = (a.v >= 0.6 && b.v >= 0.6) ? '#48C995' : '#FFC83D';
                         motDebugCtx.beginPath();
-                        motDebugCtx.moveTo(offX + aLm.x * dispW, offY + aLm.y * dispH);
-                        motDebugCtx.lineTo(offX + bLm.x * dispW, offY + bLm.y * dispH);
+                        motDebugCtx.moveTo(a.x, a.y);
+                        motDebugCtx.lineTo(b.x, b.y);
                         motDebugCtx.stroke();
                     }
 
                     for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
-                        const pt = lm[POSE_KEYPOINTS[k]];
-                        const pv = pt.visibility ?? 0;
-                        if (pv < 0.38) continue;
-                        motDebugCtx.fillStyle = pv >= 0.6 ? '#48C995' : '#FFC83D';
+                        const pt = projected[POSE_KEYPOINTS[k]];
+                        if (!pt || pt.v < 0.38) continue;
+                        motDebugCtx.fillStyle = pt.v >= 0.6 ? '#48C995' : '#FFC83D';
                         motDebugCtx.beginPath();
-                        motDebugCtx.arc(offX + pt.x * dispW, offY + pt.y * dispH, pv >= 0.6 ? 4.5 : 3.5, 0, Math.PI * 2);
+                        motDebugCtx.arc(pt.x, pt.y, pt.v >= 0.6 ? 4.5 : 3.5, 0, Math.PI * 2);
                         motDebugCtx.fill();
                     }
                 }
+                prevSkelPoses = nextPrev;
+                prevSkelPerfMs = tRender0;
                 motionState.skeletonRenderMs = Number((performance.now() - tRender0).toFixed(2));
             }
 
@@ -2434,10 +2471,10 @@
                 return true;
             }
 
-            // Filtro adaptativo leve: amortece ruído quando parado e acompanha instantaneamente (alpha 0.88) em movimentos rápidos!
+            // Filtro adaptativo mínimo (evita dupla suavização sobre o MediaPipe VIDEO: alpha 0.96 em qualquer movimento real!)
             function adaptSmooth(prev, raw, deadband, fastThresh) {
                 const diff = Math.abs(raw - prev);
-                const alpha = diff >= fastThresh ? 0.88 : (diff <= deadband ? 0.34 : 0.64);
+                const alpha = diff >= fastThresh ? 0.96 : (diff <= deadband ? 0.42 : 0.78);
                 return prev * (1 - alpha) + raw * alpha;
             }
 
@@ -2980,7 +3017,7 @@
                     setTxt('diag-proc-fps', motionState.procFps);
                     setTxt('diag-infer', `${motionState.avgInferMs}ms / ${motionState.captureToResultMs}ms`);
                     setTxt('diag-skel', `${motionState.skeletonRenderMs}ms / ${motionState.resultAgeMs}ms`);
-                    setTxt('diag-model', motionState.modelStatus);
+                    setTxt('diag-model', `${motionState.modelStatus} (${motionState.modelDelegate})`);
                     setTxt('diag-bodies', motionState.detectedBodies);
                     setTxt('diag-landmarks', `${motionState.availableLandmarks}/15 ${frameTag}`);
                     setTxt('diag-conf', Math.round(motionState.avgConfidence * 100) + '%');
@@ -3031,9 +3068,9 @@
                     const stream = await navigator.mediaDevices.getUserMedia({
                         video: {
                             facingMode: motionState.facingMode,
-                            width: { ideal: 320 },
-                            height: { ideal: 240 },
-                            frameRate: { ideal: 30, max: 30 }
+                            width: { ideal: 256, max: 320 },
+                            height: { ideal: 192, max: 240 },
+                            frameRate: { ideal: 30 }
                         },
                         audio: false
                     });
