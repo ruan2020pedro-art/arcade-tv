@@ -708,13 +708,15 @@
         <div id="mot-diag-panel" class="mot-diag-panel">
             <div>Câmera: <strong id="diag-cam">DESATIVADA</strong></div>
             <div>Resolução: <strong id="diag-res">0x0</strong></div>
-            <div>FPS Câmera: <strong id="diag-cam-fps">0</strong></div>
+            <div>FPS Cap / Proc: <strong id="diag-cam-fps">0</strong> / <strong id="diag-proc-fps">0</strong></div>
             <div>Modelo Pose: <strong id="diag-model">NAO_INICIADO</strong></div>
             <div>Corpos: <strong id="diag-bodies">0</strong></div>
+            <div>Landmarks: <strong id="diag-landmarks">0/15 (-)</strong></div>
             <div>Confiança: <strong id="diag-conf">0%</strong></div>
-            <div>FPS Proc: <strong id="diag-proc-fps">0</strong></div>
             <div>Último Mov: <strong id="diag-last-move">-</strong></div>
-            <div>Falsos bloq.: <strong id="diag-false">0</strong></div>
+            <div>Latência: <strong id="diag-latency">- ms</strong></div>
+            <div>Descartados: <strong id="diag-false">0</strong></div>
+            <div>Perdas Rastr.: <strong id="diag-lost">0</strong></div>
             <div>TV Link: <strong id="diag-tv">OFFLINE</strong></div>
         </div>
         <div class="mot-controls-row">
@@ -1738,6 +1740,8 @@
             
             const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
             let pc = null, dataChannel = null, useWebRTC = false;
+            let motPc = null, motDc = null, useMotWebRTC = false;
+            const motionSessionToken = 'ms_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
             
             function sendWebRTCSignal(data) {
                 if (client && client.isConnected()) {
@@ -1749,6 +1753,30 @@
                         client.send(message);
                     } catch (_) {}
                 }
+            }
+
+            function sendMotionWebRTCSignal(data) {
+                if (client && client.isConnected()) {
+                    try {
+                        const payloadObj = Object.assign({ from: 'C', connId: tabConnId }, data);
+                        const message = new Paho.MQTT.Message('RTC_SIG_MOT_' + JSON.stringify(payloadObj));
+                        message.destinationName = topic;
+                        message.qos = 0;
+                        client.send(message);
+                    } catch (_) {}
+                }
+            }
+
+            function requestMotionWebRTC() {
+                if (!client || !client.isConnected() || !isConnected || forceClosed) return;
+                if (useMotWebRTC && motDc && motDc.readyState === 'open') return;
+                if (useWebRTC && dataChannel && dataChannel.readyState === 'open') return;
+                try {
+                    const msg = new Paho.MQTT.Message('MOT_RTC_REQ:' + tabConnId);
+                    msg.destinationName = topic;
+                    msg.qos = 0;
+                    client.send(msg);
+                } catch (_) {}
             }
 
             function scheduleReconnect(delayMs) {
@@ -1817,11 +1845,17 @@
                     sendGroupMsg({ type: 'JOIN', sessionId: groupState.sessionId || null, uid: currentUid, name: currentName, emoji: currentEmoji });
                 }
                 if (isMotionUrlMode || motionState.active) {
-                    sendMotionMsg({ type: 'MOTION_HELLO', uid: currentUid, ts: Date.now() }, 1);
+                    requestMotionWebRTC();
+                    sendMotionMsg({
+                        type: 'MOTION_HELLO',
+                        uid: currentUid,
+                        sessionToken: motionSessionToken,
+                        ts: Date.now()
+                    }, 1);
                 }
             }
 
-            // --- MOTOR DE RECONHECIMENTO CORPORAL REAL (MEDIAPIPE POSE LANDMARKER + ESQUELETO + MÁQUINA DE ESTADOS) ---
+            // --- MOTOR DE RECONHECIMENTO CORPORAL REAL (MEDIAPIPE POSE LANDMARKER ADAPTATIVO + BAIXA LATÊNCIA P2P) ---
             const motionOverlayEl = document.getElementById('motion-overlay');
             const motVideo = document.getElementById('mot-video');
             const motDebugCanvas = document.getElementById('mot-debug-canvas');
@@ -1854,6 +1888,7 @@
                 facingMode: 'user',
                 stream: null,
                 targetPlayers: 1,
+                appliedNumPoses: 0,
                 phase: 'PAIRING',
                 poseLandmarker: null,
                 modelLoadingPromise: null,
@@ -1863,25 +1898,45 @@
                 lastCalSentAt: 0,
                 lastTrackSentAt: 0,
                 lastDiagUpdateAt: 0,
+                qualityFrameCounter: 0,
+                cachedQuality: { brightness: 110, sharpness: 25 },
                 eventSeq: 0,
-                // Telemetria real para painel de diagnóstico
+                // Telemetria real para painel de diagnóstico e medição de latência
                 camFrames: 0,
                 procFrames: 0,
                 fpsWindowStart: performance.now(),
                 camFps: 0,
                 procFps: 0,
+                captureToPoseMs: 0,
+                poseToSendMs: 0,
+                latencyEcho: null,
                 detectedBodies: 0,
+                availableLandmarks: 0,
+                framingMode: 'NONE',             // NONE | UPPER_BODY | FULL_BODY
                 avgConfidence: 0,
                 lastMovement: '-',
                 falseTriggersBlocked: 0,
-                // Calibração guiada em 5 etapas (0: Em pé, 1: Esquerda, 2: Direita, 3: Agachar, 4: Pular, 5: Concluída)
+                trackingLossCount: 0,
+                // Calibração mínima do grupo (0: Em pé, 1: Esquerda, 2: Direita, 3: Agachar, 4: Pular, 5: Concluída)
                 calStep: 0,
-                calStandFrames: 0,
                 tracks: []
             };
 
+            function activeMotionTransport() {
+                if (useMotWebRTC && motDc && motDc.readyState === 'open') return 'P2P';
+                if (useWebRTC && dataChannel && dataChannel.readyState === 'open') return 'P2P';
+                return 'MQTT';
+            }
+
             function sendMotionMsg(obj, qos = 0) {
-                const wire = 'MOT_C2T:' + JSON.stringify(obj);
+                const payload = Object.assign({
+                    transport: activeMotionTransport(),
+                    sessionToken: motionSessionToken
+                }, obj);
+                const wire = 'MOT_C2T:' + JSON.stringify(payload);
+                if (useMotWebRTC && motDc && motDc.readyState === 'open') {
+                    try { motDc.send(wire); return; } catch (_) { useMotWebRTC = false; }
+                }
                 if (useWebRTC && dataChannel && dataChannel.readyState === 'open') {
                     try { dataChannel.send(wire); return; } catch (_) {}
                 }
@@ -1895,10 +1950,16 @@
                 }
             }
 
+            function allTracksCalibrated() {
+                return motionState.tracks.length >= motionState.targetPlayers &&
+                    motionState.tracks.every(t => t.calibrated === true);
+            }
+
             function publishMotionStatus() {
                 const badge = document.getElementById('mot-engine-badge');
                 if (badge) {
-                    badge.innerText = `Câmera: ${motionState.cameraStatus} • Modelo: ${motionState.modelStatus}`;
+                    const trLabel = activeMotionTransport();
+                    badge.innerText = `Câmera: ${motionState.cameraStatus} • Pose: ${motionState.modelStatus} (${trLabel})`;
                 }
                 sendMotionMsg({
                     type: 'MOTION_STATUS',
@@ -1906,19 +1967,38 @@
                     cameraAuthorized: motionState.cameraAuthorized,
                     cameraRunning: motionState.cameraRunning,
                     recognitionActive: motionState.recognitionActive,
+                    calibrated: allTracksCalibrated(),
+                    framingMode: motionState.framingMode,
                     cameraStatus: motionState.cameraStatus,
                     modelStatus: motionState.modelStatus,
                     errorMessage: motionState.errorMessage,
+                    captureToPoseMs: motionState.captureToPoseMs,
+                    poseToSendMs: motionState.poseToSendMs,
                     ts: Date.now()
-                }, 1);
+                }, 0);
             }
 
             function updateCalBarUI() {
+                const minStep = motionState.tracks.length
+                    ? Math.min(...motionState.tracks.map(t => t.calStep))
+                    : 0;
+                motionState.calStep = minStep;
                 document.querySelectorAll('#mot-cal-bar .mot-cal-step').forEach(el => {
                     const step = Number(el.dataset.step);
-                    el.classList.toggle('done', step < motionState.calStep);
-                    el.classList.toggle('active', step === motionState.calStep);
+                    el.classList.toggle('done', step < minStep);
+                    el.classList.toggle('active', step === minStep);
                 });
+            }
+
+            function syncLandmarkerNumPoses() {
+                if (!motionState.poseLandmarker || typeof motionState.poseLandmarker.setOptions !== 'function') return;
+                const desired = Math.max(1, Math.min(3, motionState.targetPlayers));
+                if (motionState.appliedNumPoses !== desired) {
+                    try {
+                        motionState.poseLandmarker.setOptions({ numPoses: desired });
+                        motionState.appliedNumPoses = desired;
+                    } catch (_) {}
+                }
             }
 
             function createTrack(id, count) {
@@ -1928,24 +2008,34 @@
                     smoothX: expectedX,
                     smoothHipY: 0.58,
                     smoothShoulderY: 0.36,
+                    smoothLShY: 0.36,
+                    smoothRShY: 0.36,
                     smoothKneeY: 0.76,
                     smoothNoseY: 0.22,
-                    prevHipY: 0.58,
                     baseCenterX: expectedX,
                     baseHipY: 0.58,
                     baseShoulderY: 0.36,
+                    baseLShY: 0.36,
+                    baseRShY: 0.36,
                     baseKneeY: 0.76,
                     baseNoseY: 0.22,
                     torsoHeight: 0.22,
                     shoulderWidth: 0.16,
+                    framing: 'UPPER_BODY',
+                    hipsVisible: false,
+                    calStep: 0,
+                    calStandFrames: 0,
                     calibrated: false,
-                    // Máquina de estados de salto: NEUTRAL | PREPARING | JUMPING | AIRBORNE | LANDING | COOLDOWN
+                    lastEvalMs: 0,
+                    recentPeakUpVel: 0,
+                    // Máquina de estados de salto: NEUTRAL | PREPARING | ASCENDING | AIRBORNE | LANDING | COOLDOWN
                     jumpState: 'NEUTRAL',
-                    jumpConfirmFrames: 0,
+                    jumpPrepSince: 0,
+                    airborneSince: 0,
                     jumpCooldownUntil: 0,
                     // Máquina de estados de agachamento: NEUTRAL | PREPARING | DUCKING | COOLDOWN
                     duckState: 'NEUTRAL',
-                    duckConfirmFrames: 0,
+                    duckPrepSince: 0,
                     duckCooldownUntil: 0,
                     // Máquina de estados de faixa: NEUTRAL | LEFT | RIGHT
                     laneState: 'NEUTRAL',
@@ -1957,46 +2047,50 @@
                     specialCooldownUntil: 0,
                     missed: 0,
                     detected: false,
+                    wasDetected: false,
                     ready: false,
                     confidence: 0,
+                    availableLandmarks: 0,
                     landmarks: null
                 };
             }
 
             function resetMotionTracks(count) {
                 motionState.targetPlayers = Math.max(1, Math.min(3, Number(count) || 1));
-                motionState.calStep = 0;
-                motionState.calStandFrames = 0;
                 motionState.tracks = [];
                 for (let i = 1; i <= motionState.targetPlayers; i++) {
                     motionState.tracks.push(createTrack(i, motionState.targetPlayers));
                 }
+                syncLandmarkerNumPoses();
                 updateCalBarUI();
             }
             resetMotionTracks(1);
 
             function repeatCalibration() {
-                motionState.calStep = 0;
-                motionState.calStandFrames = 0;
                 motionState.tracks.forEach(tr => {
+                    tr.calStep = 0;
+                    tr.calStandFrames = 0;
                     tr.calibrated = false;
+                    tr.ready = false;
                     tr.jumpState = 'NEUTRAL';
                     tr.duckState = 'NEUTRAL';
                     tr.laneState = 'NEUTRAL';
-                    tr.jumpConfirmFrames = 0;
-                    tr.duckConfirmFrames = 0;
+                    tr.laneConfirmDir = null;
                     tr.laneConfirmFrames = 0;
+                    tr.recentPeakUpVel = 0;
                 });
                 updateCalBarUI();
+                publishMotionStatus();
                 const gEl = document.getElementById('mot-guidance');
                 if (gEl) {
                     gEl.classList.remove('ok');
-                    gEl.innerText = 'Etapa 1/5: Fique em pé normalmente de frente para a câmera.';
+                    gEl.innerText = 'Etapa 1/5: Fique em posição neutra (em pé, tronco visível) diante da câmera.';
                 }
             }
 
             async function ensureMediaPipeLoaded() {
                 if (motionState.poseLandmarker) {
+                    syncLandmarkerNumPoses();
                     motionState.modelStatus = 'RECONHECENDO';
                     motionState.recognitionActive = motionState.cameraRunning;
                     publishMotionStatus();
@@ -2008,6 +2102,7 @@
                 motionState.recognitionActive = false;
                 publishMotionStatus();
 
+                const desiredPoses = Math.max(1, Math.min(3, motionState.targetPlayers));
                 motionState.modelLoadingPromise = (async () => {
                     try {
                         const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
@@ -2018,19 +2113,20 @@
                                 delegate: 'GPU'
                             },
                             runningMode: 'VIDEO',
-                            numPoses: 3,
-                            minPoseDetectionConfidence: 0.5,
-                            minPosePresenceConfidence: 0.5,
-                            minTrackingConfidence: 0.5
+                            numPoses: desiredPoses,
+                            minPoseDetectionConfidence: 0.48,
+                            minPosePresenceConfidence: 0.48,
+                            minTrackingConfidence: 0.48
                         });
                         motionState.poseLandmarker = landmarker;
+                        motionState.appliedNumPoses = desiredPoses;
+                        syncLandmarkerNumPoses();
                         motionState.modelStatus = 'RECONHECENDO';
                         motionState.recognitionActive = motionState.cameraRunning;
                         motionState.errorMessage = '';
                         publishMotionStatus();
                         return true;
                     } catch (err) {
-                        // Tenta fallback CPU no próprio MediaPipe antes de declarar erro
                         try {
                             const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
                             const vision = await mod.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
@@ -2040,12 +2136,14 @@
                                     delegate: 'CPU'
                                 },
                                 runningMode: 'VIDEO',
-                                numPoses: 3,
-                                minPoseDetectionConfidence: 0.5,
-                                minPosePresenceConfidence: 0.5,
-                                minTrackingConfidence: 0.5
+                                numPoses: desiredPoses,
+                                minPoseDetectionConfidence: 0.48,
+                                minPosePresenceConfidence: 0.48,
+                                minTrackingConfidence: 0.48
                             });
                             motionState.poseLandmarker = landmarker;
+                            motionState.appliedNumPoses = desiredPoses;
+                            syncLandmarkerNumPoses();
                             motionState.modelStatus = 'RECONHECENDO';
                             motionState.recognitionActive = motionState.cameraRunning;
                             motionState.errorMessage = '';
@@ -2067,6 +2165,7 @@
                 return motionState.modelLoadingPromise;
             }
 
+            // Analisa luminosidade/foco somente a cada 15 frames (~2 Hz) para eliminar gargalo síncrono de GPU->CPU!
             function analyzeImageQuality() {
                 motProcCtx.drawImage(motVideo, 0, 0, 160, 120);
                 const img = motProcCtx.getImageData(0, 0, 160, 120).data;
@@ -2078,54 +2177,121 @@
                     gray[p] = lum;
                     sumLum += lum;
                 }
-                for (let y = 1; y < 119; y += 2) {
-                    for (let x = 1; x < 159; x += 2) {
+                for (let y = 1; y < 119; y += 3) {
+                    for (let x = 1; x < 159; x += 3) {
                         const idx = y * 160 + x;
                         lapSum += Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - 160] - gray[idx + 160]);
                     }
                 }
-                return { brightness: sumLum / (160 * 120), sharpness: lapSum / (59 * 79) };
+                return { brightness: sumLum / (160 * 120), sharpness: lapSum / (40 * 53) };
             }
 
-            // Extrai somente corpos reais com ombros e quadris visíveis (nunca aceita landmark isolado!)
+            // Extrai corpos reais adaptando-se ao espaço disponível (funciona com corpo inteiro OU da cintura/peito para cima sem exigir pés/quadris!)
             function extractRealPoses(rawLandmarksList) {
                 if (!Array.isArray(rawLandmarksList)) return [];
                 const poses = [];
                 for (let i = 0; i < rawLandmarksList.length; i++) {
                     const lm = rawLandmarksList[i];
                     if (!lm || lm.length < 29) continue;
-                    const nose = lm[0], lSh = lm[11], rSh = lm[12], lHip = lm[23], rHip = lm[24];
-                    const lKnee = lm[25], rKnee = lm[26], lWr = lm[15], rWr = lm[16], lAnk = lm[27], rAnk = lm[28];
+                    const nose = lm[0], lEar = lm[7], rEar = lm[8];
+                    const lSh = lm[11], rSh = lm[12], lWr = lm[15], rWr = lm[16];
+                    const lHip = lm[23], rHip = lm[24], lKnee = lm[25], rKnee = lm[26], lAnk = lm[27], rAnk = lm[28];
 
-                    const vSh = Math.min(lSh.visibility ?? 0, rSh.visibility ?? 0);
-                    const vHip = Math.min(lHip.visibility ?? 0, rHip.visibility ?? 0);
-                    const coreConf = ((lSh.visibility ?? 0) + (rSh.visibility ?? 0) + (lHip.visibility ?? 0) + (rHip.visibility ?? 0)) / 4;
-                    if (vSh < 0.45 || vHip < 0.45 || coreConf < 0.52) continue;
+                    const vLSh = lSh.visibility ?? 0;
+                    const vRSh = rSh.visibility ?? 0;
+                    const vSh = Math.min(vLSh, vRSh);
+                    const vNose = nose.visibility ?? 0;
+                    const vLEar = lEar ? (lEar.visibility ?? 0) : 0;
+                    const vREar = rEar ? (rEar.visibility ?? 0) : 0;
+                    const vHead = Math.max(vNose, vLEar, vREar);
 
-                    const shoulderY = (lSh.y + rSh.y) / 2;
-                    const hipY = (lHip.y + rHip.y) / 2;
-                    const torsoH = hipY - shoulderY;
-                    if (torsoH < 0.10 || torsoH > 0.65) continue;
+                    // Exige cabeça + ambos os ombros visíveis (nunca aceita ponto isolado ou mão solta)
+                    if (vSh < 0.45 || vHead < 0.42) continue;
 
-                    const centerX = 1 - ((lSh.x + rSh.x + lHip.x + rHip.x) / 4); // Espelhado para corresponder à TV
-                    const shoulderW = Math.max(0.06, Math.abs(lSh.x - rSh.x));
-                    const kneeVis = ((lKnee.visibility ?? 0) + (rKnee.visibility ?? 0)) / 2;
-                    const kneeY = kneeVis >= 0.4 ? (lKnee.y + rKnee.y) / 2 : (hipY + torsoH * 0.85);
-                    const noseY = (nose.visibility ?? 0) >= 0.45 ? nose.y : (shoulderY - torsoH * 0.35);
+                    const shoulderY = (lSh.y + rSh.y) * 0.5;
+                    const shoulderW = Math.hypot(lSh.x - rSh.x, (lSh.y - rSh.y) * 0.5);
+                    if (shoulderW < 0.055) continue;
+
+                    let noseY = vNose >= 0.42 ? nose.y : (
+                        (vLEar >= 0.42 && vREar >= 0.42) ? (lEar.y + rEar.y) * 0.5 :
+                        (vLEar >= 0.42 ? lEar.y : rEar.y)
+                    );
+                    // Coerência anatômica: cabeça deve estar acima da linha dos ombros
+                    if (noseY >= shoulderY - 0.015) continue;
+
+                    const vLHip = lHip.visibility ?? 0;
+                    const vRHip = rHip.visibility ?? 0;
+                    const vHip = Math.min(vLHip, vRHip);
+                    const rawHipY = (lHip.y + rHip.y) * 0.5;
+                    const hipsVisible = vHip >= 0.48 && lHip.y <= 0.96 && rHip.y <= 0.96 && (rawHipY - shoulderY) >= 0.085;
+
+                    const coreConf = hipsVisible
+                        ? (vLSh + vRSh + vLHip + vRHip + vHead) / 5
+                        : (vLSh + vRSh + vHead) / 3;
+                    if (coreConf < 0.50) continue;
+
+                    // Escala anatômica adaptativa: usa altura real do tronco se quadris visíveis, ou largura biacromial * 1.38 em espaços pequenos!
+                    let torsoH, hipY;
+                    if (hipsVisible) {
+                        torsoH = rawHipY - shoulderY;
+                        if (torsoH < 0.085 || torsoH > 0.72) continue;
+                        hipY = rawHipY;
+                    } else {
+                        torsoH = Math.max(0.11, Math.min(0.58, shoulderW * 1.38));
+                        hipY = shoulderY + torsoH;
+                    }
+
+                    const kneeVis = (lKnee.y <= 0.98 && rKnee.y <= 0.98)
+                        ? ((lKnee.visibility ?? 0) + (rKnee.visibility ?? 0)) * 0.5
+                        : 0;
+                    const ankleVis = (lAnk.y <= 0.98 && rAnk.y <= 0.98)
+                        ? ((lAnk.visibility ?? 0) + (rAnk.visibility ?? 0)) * 0.5
+                        : 0;
+                    const kneeY = kneeVis >= 0.42 ? (lKnee.y + rKnee.y) * 0.5 : (hipY + torsoH * 0.85);
+                    const framing = (hipsVisible && (kneeVis >= 0.45 || ankleVis >= 0.40)) ? 'FULL_BODY' : 'UPPER_BODY';
+
+                    // Centro horizontal espelhado: prioriza ombros para resposta imediata tanto em corpo inteiro quanto cintura para cima
+                    const rawX = hipsVisible
+                        ? ((lSh.x + rSh.x) * 0.35 + (lHip.x + rHip.x) * 0.15)
+                        : ((lSh.x + rSh.x) * 0.5);
+                    const centerX = 1 - rawX;
 
                     const wristsVis = Math.min(lWr.visibility ?? 0, rWr.visibility ?? 0);
-                    const handsUp = wristsVis >= 0.55 && lWr.y < noseY && rWr.y < noseY;
+                    const handsUp = wristsVis >= 0.48 && lWr.y < noseY && rWr.y < noseY;
 
-                    const minY = Math.min(noseY, shoulderY);
-                    const maxY = Math.max(hipY, kneeY, (lAnk.visibility ?? 0) > 0.4 ? lAnk.y : kneeY, (rAnk.visibility ?? 0) > 0.4 ? rAnk.y : kneeY);
-                    const edgeClipped = centerX < 0.08 || centerX > 0.92 || minY < 0.02 || maxY > 0.99;
+                    let availCount = 0;
+                    for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
+                        if ((lm[POSE_KEYPOINTS[k]].visibility ?? 0) >= 0.42) availCount++;
+                    }
+
+                    // Em espaços pequenos NÃO penaliza pernas/quadris cortados na borda inferior!
+                    // Só alerta corte se cabeça cortar no topo ou tronco sair pelas laterais.
+                    const edgeClipped = centerX < 0.06 || centerX > 0.94 || noseY < 0.015;
+                    const tooClose = shoulderW > 0.64;
 
                     poses.push({
-                        centerX, shoulderY, hipY, kneeY, noseY, torsoH, shoulderW,
-                        kneeVis, handsUp, boxH: Math.max(0.2, maxY - minY),
-                        edgeClipped, confidence: coreConf, landmarks: lm
+                        centerX,
+                        shoulderY,
+                        lShY: lSh.y,
+                        rShY: rSh.y,
+                        hipY,
+                        kneeY,
+                        noseY,
+                        torsoH,
+                        shoulderW: Math.max(0.06, shoulderW),
+                        hipsVisible,
+                        kneeVis,
+                        framing,
+                        handsUp,
+                        tooClose,
+                        edgeClipped,
+                        availableLandmarks: availCount,
+                        confidence: coreConf,
+                        landmarks: lm
                     });
                 }
+                // Ordena da esquerda para a direita na visão espelhada para preservar identidade em Dupla/Trio
+                poses.sort((a, b) => a.centerX - b.centerX);
                 return poses;
             }
 
@@ -2136,8 +2302,8 @@
                 const dh = motDebugCanvas.height = motDebugCanvas.clientHeight || 240;
                 motDebugCtx.clearRect(0, 0, dw, dh);
 
-                const vw = motVideo.videoWidth || 640;
-                const vh = motVideo.videoHeight || 480;
+                const vw = motVideo.videoWidth || 480;
+                const vh = motVideo.videoHeight || 360;
                 const scale = Math.max(dw / vw, dh / vh);
                 const dispW = vw * scale;
                 const dispH = vh * scale;
@@ -2153,14 +2319,13 @@
                     const lm = pose.landmarks;
                     if (!lm) return;
 
-                    // Conexões (ossos)
                     motDebugCtx.lineWidth = 3.5;
                     motDebugCtx.lineCap = 'round';
                     for (let c = 0; c < POSE_CONNECTIONS.length; c++) {
                         const [aIdx, bIdx] = POSE_CONNECTIONS[c];
                         const a = mapPt(lm[aIdx]);
                         const b = mapPt(lm[bIdx]);
-                        if (a.v < 0.35 || b.v < 0.35) continue;
+                        if (a.v < 0.38 || b.v < 0.38) continue;
                         motDebugCtx.strokeStyle = (a.v >= 0.6 && b.v >= 0.6) ? '#48C995' : '#FFC83D';
                         motDebugCtx.beginPath();
                         motDebugCtx.moveTo(a.x, a.y);
@@ -2168,10 +2333,9 @@
                         motDebugCtx.stroke();
                     }
 
-                    // Articulações (pontos corporais diferenciados por confiança)
                     for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
                         const pt = mapPt(lm[POSE_KEYPOINTS[k]]);
-                        if (pt.v < 0.35) continue;
+                        if (pt.v < 0.38) continue;
                         motDebugCtx.fillStyle = pt.v >= 0.6 ? '#48C995' : '#FFC83D';
                         motDebugCtx.strokeStyle = '#0b1c26';
                         motDebugCtx.lineWidth = 2;
@@ -2183,103 +2347,198 @@
                 });
             }
 
-            // Avalia máquina de estados de salto/agachamento/faixa/especial para 1 jogador
+            // Filtro adaptativo leve: amortece ruído quando parado e responde instantaneamente (alpha 0.84) em movimentos reais!
+            function adaptSmooth(prev, raw, deadband, fastThresh) {
+                const diff = Math.abs(raw - prev);
+                const alpha = diff >= fastThresh ? 0.84 : (diff <= deadband ? 0.30 : 0.58);
+                return prev * (1 - alpha) + raw * alpha;
+            }
+
+            // Avalia movimentos com máquina de 6 estados de pulo funcionando COM ou SEM os pés/quadris visíveis
             function evaluateTrackMovements(tr, d, nowMs) {
                 const emitted = [];
-                const th = Math.max(0.12, tr.torsoHeight);
-                const sw = Math.max(0.08, tr.shoulderWidth);
+                const ref = Math.max(0.10, tr.torsoHeight);
+                const sw = Math.max(0.07, tr.shoulderWidth);
+                const dtSec = Math.max(0.012, Math.min(0.12, (nowMs - (tr.lastEvalMs || (nowMs - 33))) / 1000));
+                tr.lastEvalMs = nowMs;
 
-                // Suavização exponencial anti-ruído
-                tr.prevHipY = tr.smoothHipY;
-                tr.smoothX = tr.smoothX * 0.62 + d.centerX * 0.38;
-                tr.smoothHipY = tr.smoothHipY * 0.62 + d.hipY * 0.38;
-                tr.smoothShoulderY = tr.smoothShoulderY * 0.62 + d.shoulderY * 0.38;
-                tr.smoothKneeY = tr.smoothKneeY * 0.62 + d.kneeY * 0.38;
-                tr.smoothNoseY = tr.smoothNoseY * 0.62 + d.noseY * 0.38;
+                const prevX = tr.smoothX;
+                const prevShoulderY = tr.smoothShoulderY;
+                const prevNoseY = tr.smoothNoseY;
 
-                // Deslocamentos normalizados pelo tamanho real do corpo da pessoa
-                const hipLift = (tr.baseHipY - tr.smoothHipY) / th;
-                const shoulderLift = (tr.baseShoulderY - tr.smoothShoulderY) / th;
-                const kneeLift = (tr.baseKneeY - tr.smoothKneeY) / th;
-                const hipVelUp = (tr.prevHipY - tr.smoothHipY) / th;
+                tr.smoothX = adaptSmooth(tr.smoothX, d.centerX, 0.006, 0.025);
+                tr.smoothShoulderY = adaptSmooth(tr.smoothShoulderY, d.shoulderY, 0.005, 0.022);
+                tr.smoothLShY = adaptSmooth(tr.smoothLShY, d.lShY ?? d.shoulderY, 0.005, 0.022);
+                tr.smoothRShY = adaptSmooth(tr.smoothRShY, d.rShY ?? d.shoulderY, 0.005, 0.022);
+                tr.smoothNoseY = adaptSmooth(tr.smoothNoseY, d.noseY, 0.005, 0.022);
+                tr.smoothHipY = adaptSmooth(tr.smoothHipY, d.hipY, 0.006, 0.024);
+                tr.smoothKneeY = adaptSmooth(tr.smoothKneeY, d.kneeY, 0.006, 0.026);
 
-                const shoulderDrop = (tr.smoothShoulderY - tr.baseShoulderY) / th;
-                const noseDrop = (tr.smoothNoseY - tr.baseNoseY) / th;
+                const noseLift = (tr.baseNoseY - tr.smoothNoseY) / ref;
+                const shoulderLift = (tr.baseShoulderY - tr.smoothShoulderY) / ref;
+                const lShLift = (tr.baseLShY - tr.smoothLShY) / ref;
+                const rShLift = (tr.baseRShY - tr.smoothRShY) / ref;
+                const hipLift = d.hipsVisible ? ((tr.baseHipY - tr.smoothHipY) / ref) : shoulderLift;
+
+                const rawNoseLift = (tr.baseNoseY - d.noseY) / ref;
+                const rawShoulderLift = (tr.baseShoulderY - d.shoulderY) / ref;
+                const rawHipLift = d.hipsVisible ? ((tr.baseHipY - d.hipY) / ref) : rawShoulderLift;
+
+                const shoulderDrop = (tr.smoothShoulderY - tr.baseShoulderY) / ref;
+                const noseDrop = (tr.smoothNoseY - tr.baseNoseY) / ref;
+                const lShDrop = (tr.smoothLShY - tr.baseLShY) / ref;
+                const rShDrop = (tr.smoothRShY - tr.baseRShY) / ref;
+                const rawShoulderDrop = (d.shoulderY - tr.baseShoulderY) / ref;
+                const rawNoseDrop = (d.noseY - tr.baseNoseY) / ref;
+
                 const lateralNorm = (tr.smoothX - tr.baseCenterX) / sw;
+                const rawLateralNorm = (d.centerX - tr.baseCenterX) / sw;
 
-                // 1) MÁQUINA DE ESTADOS DE SALTO (NEUTRAL -> PREPARING -> JUMPING -> AIRBORNE -> LANDING -> COOLDOWN)
-                const rawHipLift = (tr.baseHipY - d.hipY) / th;
-                const rawShoulderLift = (tr.baseShoulderY - d.shoulderY) / th;
-                const jumpSignal = (hipLift >= 0.24 && shoulderLift >= 0.20) && (rawHipLift >= 0.22 && rawShoulderLift >= 0.18) && (d.kneeVis < 0.45 || kneeLift >= 0.14 || hipVelUp >= 0.04);
+                // Velocidades instantâneas normalizadas (unidades de tronco/seg)
+                const upVelSh = ((prevShoulderY - tr.smoothShoulderY) / ref) / dtSec;
+                const upVelNose = ((prevNoseY - tr.smoothNoseY) / ref) / dtSec;
+                const upVel = Math.min(upVelSh, upVelNose * 1.15);
+                const downVel = Math.min(-upVelSh, -upVelNose * 1.15);
+                const latVel = Math.abs(((tr.smoothX - prevX) / sw) / dtSec);
+
+                tr.recentPeakUpVel = Math.max(upVel, (tr.recentPeakUpVel || 0) * Math.pow(0.55, dtSec * 30));
+
+                // Adaptação sutil de referência SOMENTE quando completamente imóvel em NEUTRAL
+                if (tr.calibrated &&
+                    tr.jumpState === 'NEUTRAL' &&
+                    tr.duckState === 'NEUTRAL' &&
+                    tr.laneState === 'NEUTRAL' &&
+                    Math.abs(upVelSh) < 0.20 &&
+                    latVel < 0.30 &&
+                    Math.abs(shoulderLift) < 0.06 &&
+                    Math.abs(noseLift) < 0.06 &&
+                    Math.abs(lateralNorm) < 0.12) {
+                    tr.baseShoulderY = tr.baseShoulderY * 0.996 + tr.smoothShoulderY * 0.004;
+                    tr.baseLShY = tr.baseLShY * 0.996 + tr.smoothLShY * 0.004;
+                    tr.baseRShY = tr.baseRShY * 0.996 + tr.smoothRShY * 0.004;
+                    tr.baseNoseY = tr.baseNoseY * 0.996 + tr.smoothNoseY * 0.004;
+                    if (d.hipsVisible) tr.baseHipY = tr.baseHipY * 0.996 + tr.smoothHipY * 0.004;
+                }
+
+                // 1) MÁQUINA DE 6 ESTADOS DE PULO (NEUTRAL -> PREPARING -> ASCENDING -> AIRBORNE -> LANDING -> COOLDOWN)
+                // Rejeita levantar braços/encolher ombros (exige cabeça subindo junto com ombros: noseLift >= shoulderLift*0.62),
+                // rejeita inclinação lateral (exige simetria bilateral dos ombros), e rejeita esticar coluna devagar (exige velocidade impulsiva).
+                const symmetricShouldersUp = Math.min(lShLift, rShLift) >= 0.10 && Math.abs(lShLift - rShLift) <= 0.18;
+                const headFollowsShoulders = noseLift >= 0.15 && rawNoseLift >= 0.13 && noseLift >= shoulderLift * 0.62;
+                const shouldersElevated = shoulderLift >= 0.16 && rawShoulderLift >= 0.14;
+                const hipsCoherent = !d.hipsVisible || (hipLift >= 0.11 && rawHipLift >= 0.09);
+                const notDeepLeaning = Math.abs(lateralNorm) < 0.34;
+                const wholeBodyJumpPose = d.confidence >= 0.50 &&
+                    headFollowsShoulders &&
+                    shouldersElevated &&
+                    symmetricShouldersUp &&
+                    hipsCoherent &&
+                    notDeepLeaning;
+
+                const prepImpulse = d.confidence >= 0.50 &&
+                    notDeepLeaning &&
+                    ((upVel >= 0.80 && noseLift >= 0.05 && shoulderLift >= 0.05 && noseLift >= shoulderLift * 0.55 && Math.abs(lShLift - rShLift) <= 0.18) ||
+                     (shoulderDrop >= 0.04 && shoulderDrop < 0.19 && noseDrop >= 0.03));
+
                 if (tr.jumpState === 'COOLDOWN') {
-                    if (nowMs >= tr.jumpCooldownUntil && hipLift < 0.12) tr.jumpState = 'NEUTRAL';
+                    if (nowMs >= tr.jumpCooldownUntil && shoulderLift < 0.09 && noseLift < 0.09) {
+                        tr.jumpState = 'NEUTRAL';
+                    }
                 } else if (tr.jumpState === 'LANDING') {
-                    tr.jumpState = 'COOLDOWN';
-                    tr.jumpCooldownUntil = nowMs + 480;
+                    if (shoulderLift < 0.08 && noseLift < 0.08) {
+                        tr.jumpState = 'COOLDOWN';
+                        tr.jumpCooldownUntil = nowMs + 260;
+                    }
                 } else if (tr.jumpState === 'AIRBORNE') {
-                    if (hipLift < 0.11 && shoulderLift < 0.11) tr.jumpState = 'LANDING';
-                } else if (tr.jumpState === 'PREPARING') {
-                    if (jumpSignal) {
-                        tr.jumpConfirmFrames++;
-                        if (tr.jumpConfirmFrames >= 2) {
-                            tr.jumpState = 'JUMPING';
-                            emitted.push('JUMP');
-                            tr.jumpState = 'AIRBORNE';
-                            tr.jumpConfirmFrames = 0;
-                        }
-                    } else {
+                    if ((shoulderLift < 0.09 && noseLift < 0.09) || (nowMs - tr.airborneSince > 900)) {
+                        tr.jumpState = 'LANDING';
+                    }
+                } else if (tr.jumpState === 'ASCENDING') {
+                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
+                        emitted.push('JUMP');
+                        tr.jumpState = 'AIRBORNE';
+                        tr.airborneSince = nowMs;
+                    } else if (nowMs - tr.jumpPrepSince > 240 || upVelSh < -0.35) {
                         motionState.falseTriggersBlocked++;
                         tr.jumpState = 'NEUTRAL';
-                        tr.jumpConfirmFrames = 0;
+                    }
+                } else if (tr.jumpState === 'PREPARING') {
+                    if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
+                        tr.jumpState = 'ASCENDING';
+                        emitted.push('JUMP');
+                        tr.jumpState = 'AIRBORNE';
+                        tr.airborneSince = nowMs;
+                    } else if (upVel >= 0.55 && shoulderLift >= 0.09 && noseLift >= 0.08 && Math.abs(lShLift - rShLift) <= 0.18) {
+                        tr.jumpState = 'ASCENDING';
+                    } else if (nowMs - tr.jumpPrepSince > 300) {
+                        if (shoulderLift > 0.06) motionState.falseTriggersBlocked++;
+                        tr.jumpState = 'NEUTRAL';
                     }
                 } else { // NEUTRAL
-                    if (jumpSignal && tr.duckState === 'NEUTRAL') {
-                        tr.jumpState = 'PREPARING';
-                        tr.jumpConfirmFrames = 1;
+                    if (tr.duckState === 'NEUTRAL') {
+                        if (wholeBodyJumpPose && tr.recentPeakUpVel >= 0.85) {
+                            // Confirma coerência no próximo frame (33ms) para bloquear spikes de 1 frame
+                            tr.jumpState = 'ASCENDING';
+                            tr.jumpPrepSince = nowMs;
+                        } else if (prepImpulse) {
+                            tr.jumpState = 'PREPARING';
+                            tr.jumpPrepSince = nowMs;
+                        }
                     }
                 }
 
-                // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (NEUTRAL -> PREPARING -> DUCKING -> COOLDOWN)
-                const duckSignal = shoulderDrop >= 0.28 && noseDrop >= 0.24;
+                // 2) MÁQUINA DE ESTADOS DE AGACHAMENTO (funciona com tronco superior: cabeça + ambos os ombros descem simetricamente)
+                const symmetricShouldersDown = Math.min(lShDrop, rShDrop) >= 0.14 && Math.abs(lShDrop - rShDrop) <= 0.20;
+                const duckPose = d.confidence >= 0.50 &&
+                    shoulderDrop >= 0.22 &&
+                    noseDrop >= 0.20 &&
+                    rawShoulderDrop >= 0.19 &&
+                    rawNoseDrop >= 0.17 &&
+                    symmetricShouldersDown &&
+                    Math.abs(lateralNorm) < 0.35;
+                const duckPrep = d.confidence >= 0.50 &&
+                    downVel >= 0.80 &&
+                    shoulderDrop >= 0.08 &&
+                    noseDrop >= 0.07 &&
+                    Math.abs(lShDrop - rShDrop) <= 0.20;
+
                 if (tr.duckState === 'COOLDOWN') {
-                    if (nowMs >= tr.duckCooldownUntil && shoulderDrop < 0.14) tr.duckState = 'NEUTRAL';
+                    if (nowMs >= tr.duckCooldownUntil && shoulderDrop < 0.11) tr.duckState = 'NEUTRAL';
                 } else if (tr.duckState === 'DUCKING') {
-                    if (shoulderDrop < 0.14) {
+                    if (shoulderDrop < 0.11) {
                         tr.duckState = 'COOLDOWN';
-                        tr.duckCooldownUntil = nowMs + 450;
+                        tr.duckCooldownUntil = nowMs + 280;
                     }
                 } else if (tr.duckState === 'PREPARING') {
-                    if (duckSignal) {
-                        tr.duckConfirmFrames++;
-                        if (tr.duckConfirmFrames >= 2) {
-                            tr.duckState = 'DUCKING';
-                            emitted.push('DUCK');
-                            tr.duckConfirmFrames = 0;
-                        }
-                    } else {
+                    if (duckPose) {
+                        tr.duckState = 'DUCKING';
+                        emitted.push('DUCK');
+                    } else if (nowMs - tr.duckPrepSince > 280) {
                         motionState.falseTriggersBlocked++;
                         tr.duckState = 'NEUTRAL';
-                        tr.duckConfirmFrames = 0;
                     }
                 } else { // NEUTRAL
-                    if (duckSignal && tr.jumpState === 'NEUTRAL') {
-                        tr.duckState = 'PREPARING';
-                        tr.duckConfirmFrames = 1;
+                    if ((tr.jumpState === 'NEUTRAL' || tr.jumpState === 'PREPARING') && !wholeBodyJumpPose) {
+                        if (duckPose || duckPrep) {
+                            tr.duckState = 'PREPARING';
+                            tr.duckPrepSince = nowMs;
+                        }
                     }
                 }
 
-                // 3) MÁQUINA DE ESTADOS DE DESVIO LATERAL (zona neutra ±0.22, disparo ±0.42, histerese, cooldown)
-                const wantDir = lateralNorm <= -0.42 ? 'LEFT' : (lateralNorm >= 0.42 ? 'RIGHT' : null);
-                if (Math.abs(lateralNorm) < 0.20) {
+                // 3) DESVIO LATERAL NATURAL (zona neutra ±0.17, ativação ±0.35 com coerência raw ±0.31)
+                const wantDir = (lateralNorm <= -0.35 && rawLateralNorm <= -0.31) ? 'LEFT'
+                    : ((lateralNorm >= 0.35 && rawLateralNorm >= 0.31) ? 'RIGHT' : null);
+                if (Math.abs(lateralNorm) < 0.17) {
                     tr.laneState = 'NEUTRAL';
                     tr.laneConfirmDir = null;
                     tr.laneConfirmFrames = 0;
-                } else if (wantDir && tr.laneState !== wantDir && nowMs >= tr.laneCooldownUntil) {
+                } else if (wantDir && tr.laneState !== wantDir && nowMs >= tr.laneCooldownUntil && d.confidence >= 0.48) {
                     if (tr.laneConfirmDir === wantDir) {
                         tr.laneConfirmFrames++;
                         if (tr.laneConfirmFrames >= 2) {
                             tr.laneState = wantDir;
-                            tr.laneCooldownUntil = nowMs + 340;
+                            tr.laneCooldownUntil = nowMs + 250;
                             tr.laneConfirmFrames = 0;
                             emitted.push(wantDir);
                         }
@@ -2287,14 +2546,18 @@
                         tr.laneConfirmDir = wantDir;
                         tr.laneConfirmFrames = 1;
                     }
+                } else if (!wantDir && tr.laneConfirmFrames > 0) {
+                    motionState.falseTriggersBlocked++;
+                    tr.laneConfirmDir = null;
+                    tr.laneConfirmFrames = 0;
                 }
 
-                // 4) HABILIDADE ESPECIAL (braços levantados acima da cabeça com confirmação temporal)
-                if (d.handsUp && nowMs >= tr.specialCooldownUntil) {
+                // 4) HABILIDADE ESPECIAL (levantar os dois braços acima da cabeça sem disparar pulo!)
+                if (d.handsUp && d.confidence >= 0.48 && nowMs >= tr.specialCooldownUntil) {
                     if (!tr.handsUpSince) tr.handsUpSince = nowMs;
-                    else if (nowMs - tr.handsUpSince >= 220) {
+                    else if (nowMs - tr.handsUpSince >= 170) {
                         tr.handsUpSince = 0;
-                        tr.specialCooldownUntil = nowMs + 1400;
+                        tr.specialCooldownUntil = nowMs + 1300;
                         emitted.push('SPECIAL');
                     }
                 } else {
@@ -2304,13 +2567,31 @@
                 return emitted;
             }
 
-            function processPosesFrame(poses, quality, nowMs) {
+            const CAL_STEP_PROMPTS = [
+                'Fique em posição neutra por 1s',
+                'Incline para a ESQUERDA ⬅️',
+                'Incline para a DIREITA ➡️',
+                'AGACHE / abaixe o tronco ⬇️',
+                'PULE uma vez (não precisa mostrar os pés) ⬆️',
+                'Calibrado ✓'
+            ];
+
+            function processPosesFrame(poses, quality, nowMs, detectEndPerfMs) {
                 motionState.detectedBodies = poses.length;
                 const tracks = motionState.tracks;
                 const usedDet = new Set();
+                let maxLandmarks = 0;
+                let frameMode = poses.length > 0 ? 'UPPER_BODY' : 'NONE';
+
+                poses.forEach(p => {
+                    if (p.availableLandmarks > maxLandmarks) maxLandmarks = p.availableLandmarks;
+                    if (p.framing === 'FULL_BODY') frameMode = 'FULL_BODY';
+                });
+                motionState.availableLandmarks = maxLandmarks;
+                motionState.framingMode = frameMode;
 
                 tracks.forEach(tr => {
-                    let bestIdx = -1, bestDist = 0.30;
+                    let bestIdx = -1, bestDist = 0.34;
                     poses.forEach((p, idx) => {
                         if (usedDet.has(idx)) return;
                         const dist = Math.abs(p.centerX - tr.smoothX);
@@ -2322,41 +2603,51 @@
                         const d = poses[bestIdx];
                         tr.missed = 0;
                         tr.detected = true;
+                        tr.wasDetected = true;
                         tr.confidence = d.confidence;
+                        tr.availableLandmarks = d.availableLandmarks;
+                        tr.framing = d.framing;
+                        tr.hipsVisible = d.hipsVisible;
                         tr.landmarks = d.landmarks;
-                        tr.boxH = d.boxH;
+                        tr.tooClose = d.tooClose;
                         tr.edgeClipped = d.edgeClipped;
 
-                        if (motionState.calStep === 0) {
-                            // Etapa 1: capturar referência individual em pé normalmente
+                        if (tr.calStep === 0) {
+                            // Etapa 1 individual: captura referência corporal adaptativa ao espaço disponível
                             tr.smoothX = tr.smoothX * 0.65 + d.centerX * 0.35;
                             tr.smoothHipY = tr.smoothHipY * 0.65 + d.hipY * 0.35;
                             tr.smoothShoulderY = tr.smoothShoulderY * 0.65 + d.shoulderY * 0.35;
+                            tr.smoothLShY = tr.smoothLShY * 0.65 + (d.lShY ?? d.shoulderY) * 0.35;
+                            tr.smoothRShY = tr.smoothRShY * 0.65 + (d.rShY ?? d.shoulderY) * 0.35;
                             tr.smoothKneeY = tr.smoothKneeY * 0.65 + d.kneeY * 0.35;
                             tr.smoothNoseY = tr.smoothNoseY * 0.65 + d.noseY * 0.35;
                             tr.baseCenterX = tr.smoothX;
                             tr.baseHipY = tr.smoothHipY;
                             tr.baseShoulderY = tr.smoothShoulderY;
+                            tr.baseLShY = tr.smoothLShY;
+                            tr.baseRShY = tr.smoothRShY;
                             tr.baseKneeY = tr.smoothKneeY;
                             tr.baseNoseY = tr.smoothNoseY;
                             tr.torsoHeight = tr.torsoHeight * 0.7 + d.torsoH * 0.3;
                             tr.shoulderWidth = tr.shoulderWidth * 0.7 + d.shoulderW * 0.3;
+                            tr.lastEvalMs = nowMs;
                         } else {
                             const moves = evaluateTrackMovements(tr, d, nowMs);
                             moves.forEach(mv => {
                                 motionState.lastMovement = `P${tr.id}:${mv}`;
-                                // Durante calibração guiada, valida cada movimento antes de liberar!
-                                if (motionState.calStep === 1 && mv === 'LEFT') motionState.calStep = 2;
-                                else if (motionState.calStep === 2 && mv === 'RIGHT') motionState.calStep = 3;
-                                else if (motionState.calStep === 3 && mv === 'DUCK') motionState.calStep = 4;
-                                else if (motionState.calStep === 4 && mv === 'JUMP') {
-                                    motionState.calStep = 5;
-                                    tracks.forEach(t => { t.calibrated = true; t.ready = true; });
+                                if (tr.calStep === 1 && mv === 'LEFT') tr.calStep = 2;
+                                else if (tr.calStep === 2 && mv === 'RIGHT') tr.calStep = 3;
+                                else if (tr.calStep === 3 && mv === 'DUCK') tr.calStep = 4;
+                                else if (tr.calStep === 4 && mv === 'JUMP') {
+                                    tr.calStep = 5;
+                                    tr.calibrated = true;
                                 }
                                 updateCalBarUI();
 
-                                if (motionState.phase === 'PLAYING') {
+                                if (motionState.phase === 'PLAYING' && tr.calibrated) {
                                     motionState.eventSeq++;
+                                    const sendPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : nowMs;
+                                    motionState.poseToSendMs = Number(Math.max(0.1, sendPerf - (detectEndPerfMs || sendPerf)).toFixed(1));
                                     sendMotionMsg({
                                         type: 'MOTION_EVENT',
                                         playerId: tr.id,
@@ -2364,122 +2655,151 @@
                                         confidence: Number(tr.confidence.toFixed(2)),
                                         timestamp: Date.now(),
                                         seq: motionState.eventSeq,
-                                        trackingStatus: 'TRACKING'
+                                        trackingStatus: 'TRACKING',
+                                        framingMode: tr.framing,
+                                        captureToPoseMs: motionState.captureToPoseMs,
+                                        poseToSendMs: motionState.poseToSendMs
                                     }, 0);
                                 }
                             });
                         }
-                        tr.ready = tr.calibrated && d.confidence >= 0.52 && !d.edgeClipped;
+                        tr.ready = tr.calibrated && d.confidence >= 0.50 && !d.edgeClipped && !d.tooClose;
                     } else {
                         tr.missed++;
-                        if (tr.missed > 8) {
+                        if (tr.missed > 6) {
+                            if (tr.wasDetected) {
+                                motionState.trackingLossCount++;
+                                tr.wasDetected = false;
+                            }
                             tr.detected = false;
                             tr.ready = false;
                             tr.confidence = 0;
                             tr.landmarks = null;
                             tr.jumpState = 'NEUTRAL';
                             tr.duckState = 'NEUTRAL';
+                            tr.laneConfirmFrames = 0;
                         }
                     }
                 });
 
-                // Etapa 1 -> 2 automática após ~1.1s parado com postura estável
-                const allDetected = tracks.every(t => t.detected);
-                const avgConf = tracks.reduce((a, t) => a + t.confidence, 0) / Math.max(1, tracks.length);
-                motionState.avgConfidence = avgConf;
-
                 let tooClosePair = false;
                 for (let i = 0; i < tracks.length; i++) {
                     for (let j = i + 1; j < tracks.length; j++) {
-                        if (tracks[i].detected && tracks[j].detected && Math.abs(tracks[i].smoothX - tracks[j].smoothX) < 0.17) {
+                        if (tracks[i].detected && tracks[j].detected && Math.abs(tracks[i].smoothX - tracks[j].smoothX) < 0.16) {
                             tooClosePair = true;
                         }
                     }
                 }
-                const anyTooClose = tracks.some(t => t.detected && t.boxH > 0.92);
-                const anyClipped = tracks.some(t => t.detected && t.edgeClipped);
 
-                if (motionState.calStep === 0 && allDetected && !tooClosePair && !anyTooClose && !anyClipped && quality.brightness >= 42 && avgConf >= 0.52) {
-                    motionState.calStandFrames++;
-                    if (motionState.calStandFrames >= 18) {
-                        motionState.calStep = 1;
-                        updateCalBarUI();
+                // Avança Etapa 1 (posição neutra) individualmente para cada jogador enquadrado
+                tracks.forEach(tr => {
+                    if (tr.calStep === 0) {
+                        if (tr.detected && !tooClosePair && !tr.tooClose && !tr.edgeClipped && quality.brightness >= 38 && tr.confidence >= 0.50) {
+                            tr.calStandFrames++;
+                            if (tr.calStandFrames >= 15) {
+                                tr.calStep = 1;
+                                updateCalBarUI();
+                            }
+                        } else {
+                            tr.calStandFrames = Math.max(0, tr.calStandFrames - 1);
+                        }
                     }
-                } else if (motionState.calStep === 0) {
-                    motionState.calStandFrames = Math.max(0, motionState.calStandFrames - 1);
-                }
+                });
 
-                // Mensagens inteligentes claras
-                let guidance = 'Calibração concluída! Pronto para jogar.';
-                const allReady = motionState.calStep >= 5 && allDetected && !tooClosePair && avgConf >= 0.52;
+                const allDetected = tracks.every(t => t.detected);
+                const avgConf = tracks.reduce((a, t) => a + t.confidence, 0) / Math.max(1, tracks.length);
+                motionState.avgConfidence = avgConf;
+                const anyTooClose = tracks.some(t => t.detected && t.tooClose);
+                const anyClipped = tracks.some(t => t.detected && t.edgeClipped);
+                const allReady = tracks.every(t => t.calibrated && t.detected && t.ready) && !tooClosePair && avgConf >= 0.50;
 
+                let guidance = 'Calibração aprovada! Partida liberada na TV.';
                 if (motionState.modelStatus === 'INICIALIZANDO_RECONHECIMENTO') {
                     guidance = 'Câmera ativa. Carregando modelo MediaPipe Pose...';
                 } else if (motionState.modelStatus === 'ERRO') {
                     guidance = motionState.errorMessage || 'Erro ao carregar modelo de reconhecimento corporal.';
-                } else if (quality.brightness < 42) {
+                } else if (quality.brightness < 38 && poses.length === 0) {
                     guidance = 'O ambiente está muito escuro. Acenda uma luz para melhorar o reconhecimento.';
-                } else if (quality.sharpness < 10) {
+                } else if (quality.sharpness < 8 && poses.length === 0) {
                     guidance = 'A imagem está desfocada. Ajuste a posição do celular.';
                 } else if (poses.length === 0) {
-                    guidance = 'Nenhum corpo reconhecido. Entre completamente na área de visão da câmera.';
+                    guidance = 'Posicione cabeça e ombros no quadro (não é necessário mostrar os pés).';
+                } else if (!allDetected) {
+                    const missing = tracks.filter(t => !t.detected).map(t => 'J' + t.id).join(', ');
+                    guidance = `Aguardando enquadramento de ${missing} na câmera (${poses.length}/${tracks.length} visíveis).`;
                 } else if (tooClosePair) {
-                    guidance = 'Separem-se um pouco para que possamos identificar cada jogador.';
+                    guidance = 'Separem-se um pouco lateralmente para identificar cada jogador.';
                 } else if (anyTooClose) {
-                    guidance = 'Afaste-se um pouco para que possamos visualizar seu corpo inteiro.';
+                    guidance = 'Afaste-se um pouco para que seus ombros e cabeça caibam com folga.';
                 } else if (anyClipped) {
-                    guidance = 'Entre completamente na área de visão da câmera.';
-                } else if (motionState.calStep === 0) {
-                    guidance = 'Etapa 1/5: Fique em pé normalmente e parado por 1 segundo...';
-                } else if (motionState.calStep === 1) {
-                    guidance = 'Etapa 2/5: Incline o corpo para a ESQUERDA ⬅️';
-                } else if (motionState.calStep === 2) {
-                    guidance = 'Etapa 3/5: Incline o corpo para a DIREITA ➡️';
-                } else if (motionState.calStep === 3) {
-                    guidance = 'Etapa 4/5: AGACHE uma vez ⬇️';
-                } else if (motionState.calStep === 4) {
-                    guidance = 'Etapa 5/5: PULE uma vez ⬆️';
+                    guidance = 'Centralize-se para não cortar a cabeça ou os ombros nas bordas.';
+                } else if (!allTracksCalibrated()) {
+                    if (tracks.length === 1) {
+                        const s = tracks[0].calStep;
+                        guidance = `Etapa ${s + 1}/5: ${CAL_STEP_PROMPTS[s]}`;
+                    } else {
+                        guidance = tracks.map(t => `J${t.id}: ${CAL_STEP_PROMPTS[t.calStep]}`).join(' • ');
+                    }
                 }
 
                 const gEl = document.getElementById('mot-guidance');
                 if (gEl) { gEl.innerText = guidance; gEl.classList.toggle('ok', allReady); }
 
-                if (motionState.phase === 'CALIBRATION' && nowMs - motionState.lastCalSentAt >= 220) {
+                if (motionState.phase === 'CALIBRATION' && nowMs - motionState.lastCalSentAt >= 150) {
                     motionState.lastCalSentAt = nowMs;
                     sendMotionMsg({
                         type: 'MOTION_CALIBRATION',
                         allReady,
+                        framingMode: motionState.framingMode,
                         guidance,
                         calStep: motionState.calStep,
-                        lightLabel: quality.brightness < 42 ? 'Escuro' : 'Boa',
+                        lightLabel: quality.brightness < 38 ? 'Escuro' : 'Boa',
                         confidence: avgConf,
-                        stable: !tooClosePair && avgConf >= 0.52,
-                        players: tracks.map(t => ({ id: t.id, detected: t.detected, ready: t.ready })),
+                        stable: !tooClosePair && avgConf >= 0.50,
+                        players: tracks.map(t => ({
+                            id: t.id,
+                            detected: t.detected,
+                            ready: t.ready,
+                            calibrated: t.calibrated,
+                            calStep: t.calStep,
+                            framing: t.framing
+                        })),
                         ts: Date.now()
                     }, 0);
-                } else if (motionState.phase === 'PLAYING' && nowMs - motionState.lastTrackSentAt >= 450) {
+                } else if (motionState.phase === 'PLAYING' && nowMs - motionState.lastTrackSentAt >= 320) {
                     motionState.lastTrackSentAt = nowMs;
                     sendMotionMsg({
                         type: 'MOTION_TRACKING',
-                        warning: tracks.some(t => !t.detected) ? 'Jogador fora do enquadramento (proteção temporária ativa).' : (tooClosePair ? 'Separem-se um pouco.' : null),
-                        players: tracks.map(t => ({ id: t.id, tracked: t.detected })),
+                        framingMode: motionState.framingMode,
+                        warning: tracks.some(t => !t.detected)
+                            ? ' Enquadre cabeça e ombros na câmera.'
+                            : (tooClosePair ? 'Separem-se um pouco.' : null),
+                        players: tracks.map(t => ({ id: t.id, tracked: t.detected, framing: t.framing })),
                         ts: Date.now()
                     }, 0);
                 }
 
-                if (nowMs - motionState.lastDiagUpdateAt >= 300) {
+                if (nowMs - motionState.lastDiagUpdateAt >= 280) {
                     motionState.lastDiagUpdateAt = nowMs;
                     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
+                    const frameTag = motionState.framingMode === 'FULL_BODY' ? 'Corpo' : (motionState.framingMode === 'UPPER_BODY' ? 'Tronco' : '-');
+                    const le = motionState.latencyEcho;
+                    const estTotal = le && le.totalMs
+                        ? `${le.totalMs}ms (P:${motionState.captureToPoseMs} R:${le.sendToReceiveMs || 0})`
+                        : `${Math.round(motionState.captureToPoseMs + motionState.poseToSendMs)}ms local`;
                     setTxt('diag-cam', motionState.cameraStatus);
                     setTxt('diag-res', `${motVideo.videoWidth || 0}x${motVideo.videoHeight || 0}`);
                     setTxt('diag-cam-fps', motionState.camFps);
+                    setTxt('diag-proc-fps', motionState.procFps);
                     setTxt('diag-model', motionState.modelStatus);
                     setTxt('diag-bodies', motionState.detectedBodies);
+                    setTxt('diag-landmarks', `${motionState.availableLandmarks}/15 (${frameTag})`);
                     setTxt('diag-conf', Math.round(motionState.avgConfidence * 100) + '%');
-                    setTxt('diag-proc-fps', motionState.procFps);
                     setTxt('diag-last-move', motionState.lastMovement);
+                    setTxt('diag-latency', estTotal);
                     setTxt('diag-false', motionState.falseTriggersBlocked);
-                    setTxt('diag-tv', (client && client.isConnected()) ? (useWebRTC ? 'P2P OK' : 'MQTT OK') : 'OFFLINE');
+                    setTxt('diag-lost', motionState.trackingLossCount);
+                    setTxt('diag-tv', (client && client.isConnected()) ? (activeMotionTransport() + ' OK') : 'OFFLINE');
                 }
             }
 
@@ -2516,7 +2836,12 @@
 
                 try {
                     const stream = await navigator.mediaDevices.getUserMedia({
-                        video: { facingMode: motionState.facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
+                        video: {
+                            facingMode: motionState.facingMode,
+                            width: { ideal: 480 },
+                            height: { ideal: 360 },
+                            frameRate: { ideal: 30, max: 30 }
+                        },
                         audio: false
                     });
                     motionState.cameraAuthorized = true;
@@ -2543,15 +2868,19 @@
                     motionState.cameraStatus = 'CAMERA_ATIVA';
                     motionState.active = true;
                     motionState.lastVideoTime = -1;
+                    motionState.qualityFrameCounter = 0;
                     if (btn) { btn.innerText = '⏹ DESLIGAR CÂMERA'; btn.classList.add('danger'); }
+                    requestMotionWebRTC();
                     publishMotionStatus();
 
-                    // Carrega MediaPipe Pose real de forma explícita
                     ensureMediaPipeLoaded();
 
                     if (!motionState.pingTimer) {
                         motionState.pingTimer = setInterval(() => {
-                            if (motionState.active) publishMotionStatus();
+                            if (motionState.active) {
+                                requestMotionWebRTC();
+                                publishMotionStatus();
+                            }
                         }, 2000);
                     }
 
@@ -2563,14 +2892,24 @@
                         if (!motionState.cameraRunning) return;
                         if (motVideo.readyState >= 2 && motVideo.videoWidth > 0) {
                             const curTime = motVideo.currentTime;
+                            // Processa estritamente o frame mais recente sem acumular fila
                             if (curTime !== motionState.lastVideoTime) {
                                 motionState.lastVideoTime = curTime;
                                 motionState.camFrames++;
-                                const quality = analyzeImageQuality();
+                                motionState.qualityFrameCounter++;
+                                if (motionState.qualityFrameCounter >= 15) {
+                                    motionState.qualityFrameCounter = 0;
+                                    motionState.cachedQuality = analyzeImageQuality();
+                                }
+
                                 let realPoses = [];
+                                let detectEndPerf = performance.now();
                                 if (motionState.poseLandmarker) {
                                     try {
-                                        const res = motionState.poseLandmarker.detectForVideo(motVideo, nowMs);
+                                        const t0 = performance.now();
+                                        const res = motionState.poseLandmarker.detectForVideo(motVideo, t0);
+                                        detectEndPerf = performance.now();
+                                        motionState.captureToPoseMs = Number((detectEndPerf - t0).toFixed(1));
                                         realPoses = extractRealPoses(res ? res.landmarks : []);
                                         motionState.procFrames++;
                                     } catch (e) {
@@ -2580,7 +2919,7 @@
                                     }
                                 }
                                 drawSkeletonOverlay(realPoses);
-                                processPosesFrame(realPoses, quality, nowMs);
+                                processPosesFrame(realPoses, motionState.cachedQuality, nowMs, detectEndPerf);
                             }
                             if (nowMs - motionState.fpsWindowStart >= 1000) {
                                 motionState.camFps = motionState.camFrames;
@@ -2638,9 +2977,13 @@
             function openMotionOverlay() {
                 motionState.active = true;
                 if (motionOverlayEl) motionOverlayEl.classList.add('active');
+                requestMotionWebRTC();
                 if (!motionState.pingTimer) {
                     motionState.pingTimer = setInterval(() => {
-                        if (motionState.active) publishMotionStatus();
+                        if (motionState.active) {
+                            requestMotionWebRTC();
+                            publishMotionStatus();
+                        }
                     }, 2000);
                 }
                 publishMotionStatus();
@@ -2651,6 +2994,9 @@
                 if (motionState.pingTimer) { clearInterval(motionState.pingTimer); motionState.pingTimer = null; }
                 motionState.active = false;
                 sendMotionMsg({ type: 'MOTION_DISCONNECT', uid: currentUid, ts: Date.now() }, 1);
+                if (motDc) { try { motDc.close(); } catch (_) {} motDc = null; }
+                if (motPc) { try { motPc.close(); } catch (_) {} motPc = null; }
+                useMotWebRTC = false;
                 if (motionOverlayEl) motionOverlayEl.classList.remove('active');
             }
 
@@ -2673,32 +3019,53 @@
                 openMotionOverlay();
             }
 
-            window.__motionEngine = {
-                motionState,
-                createTrack,
-                extractRealPoses,
-                evaluateTrackMovements,
-                resetMotionTracks,
-                repeatCalibration,
-                startMotionCamera,
-                stopMotionCamera
-            };
-
             function handleMotionHostMessage(msg) {
                 if (!msg || !msg.type) return;
                 if (msg.type === 'MOTION_CLOSED') {
                     closeMotionOverlay();
                     return;
                 }
+                if (msg.type === 'MOTION_TIME_PING') {
+                    if (msg.latencyEcho) motionState.latencyEcho = msg.latencyEcho;
+                    sendMotionMsg({
+                        type: 'MOTION_TIME_PONG',
+                        tvSentAt: msg.tvSentAt,
+                        phoneTs: Date.now()
+                    }, 0);
+                    return;
+                }
+                if (msg.type === 'MOTION_RECALIBRATE') {
+                    if (msg.targetPlayers && msg.targetPlayers !== motionState.targetPlayers) {
+                        resetMotionTracks(msg.targetPlayers);
+                    } else {
+                        repeatCalibration();
+                    }
+                    return;
+                }
                 if (msg.type === 'MOTION_CONFIG') {
                     openMotionOverlay();
                     if (msg.targetPlayers && msg.targetPlayers !== motionState.targetPlayers) {
                         resetMotionTracks(msg.targetPlayers);
+                    } else {
+                        syncLandmarkerNumPoses();
                     }
                     if (msg.phase) motionState.phase = msg.phase;
                     publishMotionStatus();
                 }
             }
+
+            window.__motionEngine = {
+                motionState,
+                createTrack,
+                extractRealPoses,
+                evaluateTrackMovements,
+                processPosesFrame,
+                handleMotionHostMessage,
+                resetMotionTracks,
+                repeatCalibration,
+                startMotionCamera,
+                stopMotionCamera
+            };
 
             function connectMQTT() {
                 if (!isConnected || forceClosed) return;
@@ -2711,7 +3078,9 @@
                 const willMessage = new Paho.MQTT.Message(
                     isGroupUrlMode
                         ? ('GRP_C2T:' + JSON.stringify({ type: 'DISCONNECTED', sessionId: groupState.sessionId, uid: currentUid }))
-                        : ("P" + playerId + "_DISCONNECTED:" + currentUid + "|" + tabConnId)
+                        : (isMotionUrlMode
+                            ? ('MOT_C2T:' + JSON.stringify({ type: 'MOTION_DISCONNECT', uid: currentUid }))
+                            : ("P" + playerId + "_DISCONNECTED:" + currentUid + "|" + tabConnId))
                 ); willMessage.destinationName = topic; willMessage.qos = 0; willMessage.retained = false;
 
                 client.onMessageArrived = (message) => {
@@ -2778,6 +3147,42 @@
                         return;
                     }
                     
+                    if (payload.startsWith('RTC_SIG_MOT_')) {
+                        let data = null;
+                        try { data = JSON.parse(payload.substring(12)); } catch (e) { return; }
+                        if (data.from === 'C') return;
+                        if (data.connId && data.connId !== tabConnId) return;
+                        if (data.type === 'offer') {
+                            if (motPc) { try { motPc.close(); } catch (_) {} }
+                            motPc = new RTCPeerConnection(rtcConfig);
+                            motPc.onicecandidate = e => { if (e.candidate) sendMotionWebRTCSignal({ type: 'candidate', candidate: e.candidate }); };
+                            motPc.onconnectionstatechange = () => {
+                                if (motPc && ['failed', 'disconnected', 'closed'].includes(motPc.connectionState)) {
+                                    useMotWebRTC = false;
+                                    updateConnectionStatusBanner();
+                                }
+                            };
+                            motPc.ondatachannel = e => {
+                                motDc = e.channel;
+                                motDc.onopen = () => { useMotWebRTC = true; updateConnectionStatusBanner(); publishMotionStatus(); };
+                                motDc.onclose = () => { useMotWebRTC = false; updateConnectionStatusBanner(); };
+                                motDc.onerror = () => { useMotWebRTC = false; updateConnectionStatusBanner(); };
+                                motDc.onmessage = e => {
+                                    if (typeof e.data === 'string' && e.data.startsWith('MOT_T2C:')) {
+                                        try { handleMotionHostMessage(JSON.parse(e.data.substring(8))); } catch (_) {}
+                                    }
+                                };
+                            };
+                            motPc.setRemoteDescription(new RTCSessionDescription(data.offer))
+                                .then(() => motPc.createAnswer())
+                                .then(answer => motPc.setLocalDescription(answer).then(() => answer))
+                                .then(answer => sendMotionWebRTCSignal({ type: 'answer', answer }))
+                                .catch(() => {});
+                        } else if (data.type === 'candidate' && motPc) {
+                            motPc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
+                        }
+                        return;
+                    }
                     if (payload.startsWith(`RTC_SIG_P${playerId}_`)) {
                         let data = null;
                         try { data = JSON.parse(payload.substring(11)); } catch(e) { return; }
@@ -2816,6 +3221,7 @@
                 client.onConnectionLost = () => {
                     if (isConnected && !forceClosed) {
                         useWebRTC = false;
+                        useMotWebRTC = false;
                         document.getElementById('status').innerText = "Reconectando...";
                         document.getElementById('status').style.color = "#ffaa00";
                         reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
@@ -2898,7 +3304,8 @@
             function updateConnectionStatusBanner() {
                 if (!isConnected || forceClosed) return;
                 const stEl = document.getElementById('status');
-                if (useWebRTC && dataChannel && dataChannel.readyState === 'open') {
+                if ((useWebRTC && dataChannel && dataChannel.readyState === 'open') ||
+                    (useMotWebRTC && motDc && motDc.readyState === 'open')) {
                     stEl.innerText = "Conectado (P2P Rápido)";
                     stEl.style.color = "#00e5ff";
                 } else if (client && client.isConnected()) {
