@@ -1880,6 +1880,9 @@
 
             const motionState = {
                 active: isMotionUrlMode,
+                gameId: 'fuga_extrema',          // 'fuga_extrema' | 'batatinha_frita'
+                lightPhase: 'GREEN_LIGHT',
+                lightArmed: false,
                 isStartingCamera: false,
                 cameraAuthorized: false,
                 cameraRunning: false,
@@ -1902,6 +1905,7 @@
                 lastVideoTime: -1,
                 lastCalSentAt: 0,
                 lastTrackSentAt: 0,
+                lastTelemetrySentAt: 0,
                 lastDiagUpdateAt: 0,
                 qualityFrameCounter: 0,
                 cachedQuality: { brightness: 110, sharpness: 25 },
@@ -1948,6 +1952,69 @@
                 calStep: 0,
                 tracks: []
             };
+
+            // One-Euro Adaptive Filter (Casiez et al., CHI 2012):
+            // Supressão forte de ruído quando parado + latência quase zero em movimentos rápidos!
+            class OneEuroFilter {
+                constructor(minCutoff = 1.15, beta = 12.0, dCutoff = 1.0) {
+                    this.minCutoff = minCutoff;
+                    this.beta = beta;
+                    this.dCutoff = dCutoff;
+                    this.xPrev = null;
+                    this.dxPrev = 0;
+                }
+                reset(val = null) {
+                    this.xPrev = val;
+                    this.dxPrev = 0;
+                }
+                _alpha(dt, cutoff) {
+                    const tau = 1.0 / (2.0 * Math.PI * Math.max(0.05, cutoff));
+                    return 1.0 / (1.0 + tau / Math.max(0.004, dt));
+                }
+                filter(x, dt) {
+                    if (this.xPrev === null) {
+                        this.xPrev = x;
+                        this.dxPrev = 0;
+                        return x;
+                    }
+                    const safeDt = Math.max(0.008, Math.min(0.12, dt || 0.033));
+                    const dx = (x - this.xPrev) / safeDt;
+                    const aD = this._alpha(safeDt, this.dCutoff);
+                    const dxHat = aD * dx + (1.0 - aD) * this.dxPrev;
+                    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+                    const aX = this._alpha(safeDt, cutoff);
+                    const xHat = aX * x + (1.0 - aX) * this.xPrev;
+                    this.xPrev = xHat;
+                    this.dxPrev = dxHat;
+                    return xHat;
+                }
+            }
+
+            function createBodyFilterBank() {
+                const mk = () => new OneEuroFilter(1.15, 13.5, 1.0);
+                return {
+                    headX: mk(), headY: mk(),
+                    torsoX: mk(), torsoY: mk(),
+                    lElbX: mk(), lElbY: mk(),
+                    rElbX: mk(), rElbY: mk(),
+                    lWrX: mk(), lWrY: mk(),
+                    rWrX: mk(), rWrY: mk(),
+                    lKneeY: mk(), rKneeY: mk(),
+                    lAnkY: mk(), rAnkY: mk()
+                };
+            }
+
+            function syncMotionGameHeaderUI() {
+                const titleEl = document.querySelector('#motion-overlay .mot-title');
+                const calBar = document.getElementById('mot-cal-bar');
+                const isBatatinha = motionState.gameId === 'batatinha_frita';
+                if (titleEl) {
+                    titleEl.innerText = isBatatinha ? '🔴 BATATINHA FRITA 1, 2, 3' : '📷 FUGA EXTREMA';
+                }
+                if (calBar) {
+                    calBar.style.display = isBatatinha ? 'none' : 'flex';
+                }
+            }
 
             function activeMotionTransport() {
                 if (useMotWebRTC && motDc && motDc.readyState === 'open') return 'P2P';
@@ -2018,14 +2085,10 @@
             }
 
             function syncLandmarkerNumPoses() {
-                if (!motionState.poseLandmarker || typeof motionState.poseLandmarker.setOptions !== 'function') return;
-                const desired = Math.max(1, Math.min(3, motionState.targetPlayers));
-                if (motionState.appliedNumPoses !== desired) {
-                    try {
-                        motionState.poseLandmarker.setOptions({ numPoses: desired });
-                        motionState.appliedNumPoses = desired;
-                    } catch (_) {}
-                }
+                // Sempre manter numPoses = 3 desde a criação evita o bug conhecido do MediaPipe
+                // onde chamar setOptions({ numPoses }) em runtime causa instabilidade/flicker em 2-3 jogadores!
+                if (!motionState.poseLandmarker) return;
+                motionState.appliedNumPoses = 3;
             }
 
             function createTrack(id, count) {
@@ -2047,6 +2110,7 @@
                     baseKneeY: 0.76,
                     baseNoseY: 0.22,
                     torsoHeight: 0.22,
+                    stableTorsoScale: 0.22,
                     shoulderWidth: 0.16,
                     framing: 'UPPER_BODY',
                     hipsVisible: false,
@@ -2055,6 +2119,12 @@
                     calibrated: false,
                     lastEvalMs: 0,
                     recentPeakUpVel: 0,
+                    // Filtros One-Euro por articulação + medição automática de ruído basal (parado = 0 movimento!)
+                    filters: createBodyFilterBank(),
+                    prevBodyPose: null,
+                    noiseSamples: [],
+                    baselineNoise: 0.014,
+                    hasLockedOnce: false,
                     // Perfil individual aprendido na calibração e compartilhado integralmente com o gameplay
                     jumpProfile: {
                         calibrated: false,
@@ -2084,6 +2154,7 @@
                     handsUpSince: 0,
                     specialCooldownUntil: 0,
                     missed: 0,
+                    seenStreak: 0,
                     detected: false,
                     wasDetected: false,
                     ready: false,
@@ -2119,6 +2190,13 @@
                     tr.calStandFrames = 0;
                     tr.calibrated = false;
                     tr.ready = false;
+                    tr.hasLockedOnce = false;
+                    tr.missed = 0;
+                    tr.seenStreak = 0;
+                    tr.prevBodyPose = null;
+                    tr.noiseSamples = [];
+                    tr.baselineNoise = 0.014;
+                    tr.filters = createBodyFilterBank();
                     tr.jumpState = 'NEUTRAL';
                     tr.duckState = 'NEUTRAL';
                     tr.laneState = 'NEUTRAL';
@@ -2140,7 +2218,9 @@
                 const gEl = document.getElementById('mot-guidance');
                 if (gEl) {
                     gEl.classList.remove('ok');
-                    gEl.innerText = 'Etapa 1/5: Fique em posição neutra (em pé, tronco visível) diante da câmera.';
+                    gEl.innerText = motionState.gameId === 'batatinha_frita'
+                        ? 'Fiquem parados diante da câmera por 1 segundo para calibrar.'
+                        : 'Etapa 1/5: Fique em posição neutra (em pé, tronco visível) diante da câmera.';
                 }
             }
 
@@ -2158,7 +2238,8 @@
                 motionState.recognitionActive = false;
                 publishMotionStatus();
 
-                const desiredPoses = Math.max(1, Math.min(3, motionState.targetPlayers));
+                // Sempre inicializa com numPoses = 3 e confianças balanceadas para multi-jogadores estáveis!
+                const desiredPoses = 3;
                 motionState.modelLoadingPromise = (async () => {
                     try {
                         const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
@@ -2170,14 +2251,13 @@
                             },
                             runningMode: 'VIDEO',
                             numPoses: desiredPoses,
-                            minPoseDetectionConfidence: 0.48,
-                            minPosePresenceConfidence: 0.48,
-                            minTrackingConfidence: 0.48
+                            minPoseDetectionConfidence: 0.36,
+                            minPosePresenceConfidence: 0.36,
+                            minTrackingConfidence: 0.36
                         });
                         motionState.poseLandmarker = landmarker;
                         motionState.modelDelegate = 'GPU';
                         motionState.appliedNumPoses = desiredPoses;
-                        syncLandmarkerNumPoses();
                         motionState.modelStatus = 'RECONHECENDO';
                         motionState.recognitionActive = motionState.cameraRunning;
                         motionState.errorMessage = '';
@@ -2194,14 +2274,13 @@
                                 },
                                 runningMode: 'VIDEO',
                                 numPoses: desiredPoses,
-                                minPoseDetectionConfidence: 0.48,
-                                minPosePresenceConfidence: 0.48,
-                                minTrackingConfidence: 0.48
+                                minPoseDetectionConfidence: 0.36,
+                                minPosePresenceConfidence: 0.36,
+                                minTrackingConfidence: 0.36
                             });
                             motionState.poseLandmarker = landmarker;
                             motionState.modelDelegate = 'CPU';
                             motionState.appliedNumPoses = desiredPoses;
-                            syncLandmarkerNumPoses();
                             motionState.modelStatus = 'RECONHECENDO';
                             motionState.recognitionActive = motionState.cameraRunning;
                             motionState.errorMessage = '';
@@ -2244,10 +2323,16 @@
                 return { brightness: sumLum / (160 * 120), sharpness: lapSum / (40 * 53) };
             }
 
-            // Extrai corpos reais adaptando-se ao espaço disponível (funciona com corpo inteiro OU da cintura/peito para cima sem exigir pés/quadris!)
+            // Extrai corpos reais com limiares adaptativos para 1, 2 ou 3 jogadores lado a lado + NMS (deduplicação)
             function extractRealPoses(rawLandmarksList) {
                 if (!Array.isArray(rawLandmarksList)) return [];
-                const poses = [];
+                const isMulti = motionState.targetPlayers > 1;
+                const minShVis = isMulti ? 0.34 : 0.42;
+                const minHeadVis = isMulti ? 0.32 : 0.40;
+                const minShW = isMulti ? 0.036 : 0.052;
+                const minCoreConf = isMulti ? 0.38 : 0.46;
+
+                const candidates = [];
                 for (let i = 0; i < rawLandmarksList.length; i++) {
                     const lm = rawLandmarksList[i];
                     if (!lm || lm.length < 29) continue;
@@ -2263,39 +2348,36 @@
                     const vREar = rEar ? (rEar.visibility ?? 0) : 0;
                     const vHead = Math.max(vNose, vLEar, vREar);
 
-                    // Exige cabeça + ambos os ombros visíveis (nunca aceita ponto isolado ou mão solta)
-                    if (vSh < 0.45 || vHead < 0.42) continue;
+                    if (vSh < minShVis || vHead < minHeadVis) continue;
 
                     const shoulderY = (lSh.y + rSh.y) * 0.5;
                     const shoulderW = Math.hypot(lSh.x - rSh.x, (lSh.y - rSh.y) * 0.5);
-                    if (shoulderW < 0.055) continue;
+                    if (shoulderW < minShW) continue;
 
-                    let noseY = vNose >= 0.42 ? nose.y : (
-                        (vLEar >= 0.42 && vREar >= 0.42) ? (lEar.y + rEar.y) * 0.5 :
-                        (vLEar >= 0.42 ? lEar.y : rEar.y)
+                    let noseY = vNose >= minHeadVis ? nose.y : (
+                        (vLEar >= minHeadVis && vREar >= minHeadVis) ? (lEar.y + rEar.y) * 0.5 :
+                        (vLEar >= minHeadVis ? lEar.y : rEar.y)
                     );
-                    // Coerência anatômica: cabeça deve estar acima da linha dos ombros
-                    if (noseY >= shoulderY - 0.015) continue;
+                    if (noseY >= shoulderY - 0.01) continue;
 
                     const vLHip = lHip.visibility ?? 0;
                     const vRHip = rHip.visibility ?? 0;
                     const vHip = Math.min(vLHip, vRHip);
                     const rawHipY = (lHip.y + rHip.y) * 0.5;
-                    const hipsVisible = vHip >= 0.48 && lHip.y <= 0.96 && rHip.y <= 0.96 && (rawHipY - shoulderY) >= 0.085;
+                    const hipsVisible = vHip >= 0.42 && lHip.y <= 0.97 && rHip.y <= 0.97 && (rawHipY - shoulderY) >= 0.065;
 
                     const coreConf = hipsVisible
                         ? (vLSh + vRSh + vLHip + vRHip + vHead) / 5
                         : (vLSh + vRSh + vHead) / 3;
-                    if (coreConf < 0.50) continue;
+                    if (coreConf < minCoreConf) continue;
 
-                    // Escala anatômica adaptativa: usa altura real do tronco se quadris visíveis, ou largura biacromial * 1.38 em espaços pequenos!
                     let torsoH, hipY;
                     if (hipsVisible) {
                         torsoH = rawHipY - shoulderY;
-                        if (torsoH < 0.085 || torsoH > 0.72) continue;
+                        if (torsoH < 0.065 || torsoH > 0.76) continue;
                         hipY = rawHipY;
                     } else {
-                        torsoH = Math.max(0.11, Math.min(0.58, shoulderW * 1.38));
+                        torsoH = Math.max(0.085, Math.min(0.58, shoulderW * 1.38));
                         hipY = shoulderY + torsoH;
                     }
 
@@ -2305,29 +2387,26 @@
                     const ankleVis = (lAnk.y <= 0.98 && rAnk.y <= 0.98)
                         ? ((lAnk.visibility ?? 0) + (rAnk.visibility ?? 0)) * 0.5
                         : 0;
-                    const kneeY = kneeVis >= 0.42 ? (lKnee.y + rKnee.y) * 0.5 : (hipY + torsoH * 0.85);
-                    const framing = (hipsVisible && (kneeVis >= 0.45 || ankleVis >= 0.40)) ? 'FULL_BODY' : 'UPPER_BODY';
+                    const kneeY = kneeVis >= 0.38 ? (lKnee.y + rKnee.y) * 0.5 : (hipY + torsoH * 0.85);
+                    const framing = (hipsVisible && (kneeVis >= 0.42 || ankleVis >= 0.38)) ? 'FULL_BODY' : 'UPPER_BODY';
 
-                    // Centro horizontal espelhado: prioriza ombros para resposta imediata tanto em corpo inteiro quanto cintura para cima
                     const rawX = hipsVisible
                         ? ((lSh.x + rSh.x) * 0.35 + (lHip.x + rHip.x) * 0.15)
                         : ((lSh.x + rSh.x) * 0.5);
                     const centerX = 1 - rawX;
 
                     const wristsVis = Math.min(lWr.visibility ?? 0, rWr.visibility ?? 0);
-                    const handsUp = wristsVis >= 0.48 && lWr.y < noseY && rWr.y < noseY;
+                    const handsUp = wristsVis >= 0.46 && lWr.y < noseY && rWr.y < noseY;
 
                     let availCount = 0;
                     for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
-                        if ((lm[POSE_KEYPOINTS[k]].visibility ?? 0) >= 0.42) availCount++;
+                        if ((lm[POSE_KEYPOINTS[k]].visibility ?? 0) >= 0.38) availCount++;
                     }
 
-                    // Em espaços pequenos NÃO penaliza pernas/quadris cortados na borda inferior!
-                    // Só alerta corte se cabeça cortar no topo ou tronco sair pelas laterais.
-                    const edgeClipped = centerX < 0.06 || centerX > 0.94 || noseY < 0.015;
-                    const tooClose = shoulderW > 0.64;
+                    const edgeClipped = centerX < 0.035 || centerX > 0.965 || noseY < 0.01;
+                    const tooClose = shoulderW > (isMulti ? 0.56 : 0.66);
 
-                    poses.push({
+                    candidates.push({
                         centerX,
                         shoulderY,
                         lShY: lSh.y,
@@ -2336,7 +2415,7 @@
                         kneeY,
                         noseY,
                         torsoH,
-                        shoulderW: Math.max(0.06, shoulderW),
+                        shoulderW: Math.max(0.04, shoulderW),
                         hipsVisible,
                         kneeVis,
                         framing,
@@ -2348,7 +2427,19 @@
                         landmarks: lm
                     });
                 }
-                // Ordena da esquerda para a direita na visão espelhada para preservar identidade em Dupla/Trio
+
+                // NMS (Non-Maximum Suppression): impede que o MediaPipe duplique a mesma pessoa em 2 esqueletos!
+                candidates.sort((a, b) => b.confidence - a.confidence);
+                const poses = [];
+                for (let i = 0; i < candidates.length; i++) {
+                    const c = candidates[i];
+                    const duplicate = poses.some(p =>
+                        Math.abs(p.centerX - c.centerX) < Math.min(p.shoulderW, c.shoulderW) * 0.55 &&
+                        Math.abs(p.shoulderY - c.shoulderY) < 0.09
+                    );
+                    if (!duplicate) poses.push(c);
+                }
+
                 poses.sort((a, b) => a.centerX - b.centerX);
                 return poses;
             }
@@ -2424,13 +2515,15 @@
                     }
                     nextPrev.push(snap);
 
+                    const playerColors = ['#00E5FF', '#FF2E88', '#FFC83D'];
+                    const baseCol = playerColors[pi % playerColors.length];
                     motDebugCtx.lineWidth = 3;
                     motDebugCtx.lineCap = 'round';
                     for (let c = 0; c < POSE_CONNECTIONS.length; c++) {
                         const a = projected[POSE_CONNECTIONS[c][0]];
                         const b = projected[POSE_CONNECTIONS[c][1]];
-                        if (!a || !b || a.v < 0.38 || b.v < 0.38) continue;
-                        motDebugCtx.strokeStyle = (a.v >= 0.6 && b.v >= 0.6) ? '#48C995' : '#FFC83D';
+                        if (!a || !b || a.v < 0.34 || b.v < 0.34) continue;
+                        motDebugCtx.strokeStyle = (a.v >= 0.55 && b.v >= 0.55) ? baseCol : '#FFC83D';
                         motDebugCtx.beginPath();
                         motDebugCtx.moveTo(a.x, a.y);
                         motDebugCtx.lineTo(b.x, b.y);
@@ -2439,11 +2532,30 @@
 
                     for (let k = 0; k < POSE_KEYPOINTS.length; k++) {
                         const pt = projected[POSE_KEYPOINTS[k]];
-                        if (!pt || pt.v < 0.38) continue;
-                        motDebugCtx.fillStyle = pt.v >= 0.6 ? '#48C995' : '#FFC83D';
+                        if (!pt || pt.v < 0.34) continue;
+                        motDebugCtx.fillStyle = pt.v >= 0.55 ? baseCol : '#FFC83D';
                         motDebugCtx.beginPath();
-                        motDebugCtx.arc(pt.x, pt.y, pt.v >= 0.6 ? 4.5 : 3.5, 0, Math.PI * 2);
+                        motDebugCtx.arc(pt.x, pt.y, pt.v >= 0.55 ? 4.5 : 3.2, 0, Math.PI * 2);
                         motDebugCtx.fill();
+                    }
+
+                    // Tag visual J1 / J2 / J3 acima da cabeça para cada jogador saber qual é o seu esqueleto!
+                    const nosePt = projected[0];
+                    if (nosePt && nosePt.v >= 0.34) {
+                        const label = 'J' + (pi + 1);
+                        motDebugCtx.save();
+                        motDebugCtx.translate(nosePt.x, Math.max(18, nosePt.y - 20));
+                        motDebugCtx.scale(-1, 1); // desfaz o espelho CSS do canvas
+                        motDebugCtx.fillStyle = 'rgba(10,12,18,0.82)';
+                        motDebugCtx.fillRect(-18, -12, 36, 20);
+                        motDebugCtx.strokeStyle = baseCol;
+                        motDebugCtx.lineWidth = 1.5;
+                        motDebugCtx.strokeRect(-18, -12, 36, 20);
+                        motDebugCtx.fillStyle = baseCol;
+                        motDebugCtx.font = 'bold 12px monospace';
+                        motDebugCtx.textAlign = 'center';
+                        motDebugCtx.fillText(label, 0, 2);
+                        motDebugCtx.restore();
                     }
                 }
                 prevSkelPoses = nextPrev;
@@ -2770,10 +2882,163 @@
                 'Calibrado ✓'
             ];
 
+            // Atribuição Bipartida Ótima Global (Hungarian / permutação exata para N <= 3)
+            // Impede que Jogador 1 "roube" o corpo do Jogador 2 ou que 2-3 jogadores fiquem piscando/trocando!
+            function assignPosesToTracksOptimal(tracks, poses) {
+                const nT = tracks.length;
+                const nP = poses.length;
+                const assignment = new Array(nT).fill(-1);
+                if (nP === 0 || nT === 0) return assignment;
+
+                // Se todos ainda estão em aquisição inicial (ninguém travou ainda), vincula direto esquerda->direita!
+                const anyLocked = tracks.some(t => t.hasLockedOnce);
+                if (!anyLocked) {
+                    const m = Math.min(nT, nP);
+                    for (let i = 0; i < m; i++) assignment[i] = i;
+                    return assignment;
+                }
+
+                // Custo combinado: distância horizontal + altura dos ombros + escala do tronco
+                const MAX_COST = 0.42;
+                const cost = (ti, pi) => {
+                    const tr = tracks[ti];
+                    const p = poses[pi];
+                    const dx = Math.abs(p.centerX - tr.smoothX);
+                    const dy = Math.abs(p.shoulderY - tr.smoothShoulderY);
+                    const ds = Math.abs(p.torsoH - tr.torsoHeight);
+                    // Penalidade leve se a faixa ainda nunca travou para priorizar tracks já travados
+                    const lockBias = tr.hasLockedOnce ? 0 : 0.08;
+                    return dx * 1.0 + dy * 0.42 + ds * 0.35 + lockBias;
+                };
+
+                // Busca exaustiva das atribuições válidas (para nT<=3 e nP<=3 são no máximo 34 combinações: < 0.01ms!)
+                let bestScore = -1e9;
+                let bestAssign = assignment.slice();
+                const usedP = new Array(nP).fill(false);
+                const cur = new Array(nT).fill(-1);
+
+                function dfs(ti, matchedCount, totalCost) {
+                    if (ti === nT) {
+                        // Prioriza maximizar número de jogadores pareados e minimizar custo total!
+                        const score = matchedCount * 10.0 - totalCost;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestAssign = cur.slice();
+                        }
+                        return;
+                    }
+                    // Opção 1: deixar este track sem match (coasting)
+                    cur[ti] = -1;
+                    dfs(ti + 1, matchedCount, totalCost);
+                    // Opção 2: parear com cada pose livre dentro do raio permitido
+                    for (let pi = 0; pi < nP; pi++) {
+                        if (usedP[pi]) continue;
+                        const c = cost(ti, pi);
+                        const allowDist = tracks[ti].hasLockedOnce ? MAX_COST : 0.75;
+                        if (c <= allowDist) {
+                            usedP[pi] = true;
+                            cur[ti] = pi;
+                            dfs(ti + 1, matchedCount + 1, totalCost + c);
+                            usedP[pi] = false;
+                        }
+                    }
+                }
+                dfs(0, 0, 0);
+                return bestAssign;
+            }
+
+            // Telemetria 5-Zonas de Alta Precisão para Batatinha Frita:
+            // Usa Filtro One-Euro + (pos_t - pos_{t-1}) / stableTorsoScale (ZERO movimento fantasma por oscilação de escala!)
+            function computeTrackBodyTelemetry(tr, d, dtSec) {
+                const lm = d.landmarks;
+                if (!lm || lm.length < 29) return null;
+
+                // Atualiza escala do tronco BEM devagar para nunca gerar movimento falso quando parado!
+                tr.stableTorsoScale = tr.stableTorsoScale
+                    ? (tr.stableTorsoScale * 0.96 + Math.max(0.08, d.torsoH) * 0.04)
+                    : Math.max(0.08, d.torsoH);
+                const sc = Math.max(0.08, tr.stableTorsoScale);
+                const f = tr.filters;
+
+                const cur = {
+                    headX: f.headX.filter(lm[0].x, dtSec),
+                    headY: f.headY.filter(lm[0].y, dtSec),
+                    torsoX: f.torsoX.filter((lm[11].x + lm[12].x) * 0.5, dtSec),
+                    torsoY: f.torsoY.filter((lm[11].y + lm[12].y) * 0.5, dtSec),
+                    lElbX: f.lElbX.filter(lm[13].x, dtSec),
+                    lElbY: f.lElbY.filter(lm[13].y, dtSec),
+                    rElbX: f.rElbX.filter(lm[14].x, dtSec),
+                    rElbY: f.rElbY.filter(lm[14].y, dtSec),
+                    lWrX: f.lWrX.filter(lm[15].x, dtSec),
+                    lWrY: f.lWrY.filter(lm[15].y, dtSec),
+                    rWrX: f.rWrX.filter(lm[16].x, dtSec),
+                    rWrY: f.rWrY.filter(lm[16].y, dtSec),
+                    lKneeY: f.lKneeY.filter(lm[25].y, dtSec),
+                    rKneeY: f.rKneeY.filter(lm[26].y, dtSec),
+                    lAnkY: f.lAnkY.filter(lm[27].y, dtSec),
+                    rAnkY: f.rAnkY.filter(lm[28].y, dtSec),
+                    lArmVis: Math.min(lm[13].visibility ?? 0, lm[15].visibility ?? 0) >= 0.44,
+                    rArmVis: Math.min(lm[14].visibility ?? 0, lm[16].visibility ?? 0) >= 0.44,
+                    lLegVis: (lm[25].visibility ?? 0) >= 0.44 && lm[25].y <= 0.96,
+                    rLegVis: (lm[26].visibility ?? 0) >= 0.44 && lm[26].y <= 0.96
+                };
+
+                const prev = tr.prevBodyPose;
+                tr.prevBodyPose = cur;
+                if (!prev) return null;
+
+                // Diferença PRIMEIRO, normalização pela escala estável DEPOIS -> elimina 100% do ruído de escala!
+                const head = Math.hypot(cur.headX - prev.headX, cur.headY - prev.headY) / sc;
+                const torso = Math.hypot(cur.torsoX - prev.torsoX, cur.torsoY - prev.torsoY) / sc;
+                const lArm = cur.lArmVis
+                    ? Math.max(
+                        Math.hypot(cur.lWrX - prev.lWrX, cur.lWrY - prev.lWrY),
+                        Math.hypot(cur.lElbX - prev.lElbX, cur.lElbY - prev.lElbY)
+                    ) / sc
+                    : 0;
+                const rArm = cur.rArmVis
+                    ? Math.max(
+                        Math.hypot(cur.rWrX - prev.rWrX, cur.rWrY - prev.rWrY),
+                        Math.hypot(cur.rElbX - prev.rElbX, cur.rElbY - prev.rElbY)
+                    ) / sc
+                    : 0;
+                const arms = Math.max(lArm, rArm);
+                const lLeg = cur.lLegVis ? Math.abs(cur.lKneeY - prev.lKneeY) / sc : 0;
+                const rLeg = cur.rLegVis ? Math.abs(cur.rKneeY - prev.rKneeY) / sc : 0;
+                const legs = Math.max(lLeg, rLeg);
+                const body = head * 0.35 + torso * 0.45 + Math.min(0.35, arms) * 0.20;
+                const stepCadence = Math.min(1.0, (legs * 2.1 + torso * 1.9 + arms * 1.2));
+
+                // Âncora normalizada pelo tronco estável (para detecção de movimento lento/furtivo na Luz Vermelha!)
+                const poseAnchor = {
+                    headX: cur.headX / sc, headY: cur.headY / sc,
+                    torsoX: cur.torsoX / sc, torsoY: cur.torsoY / sc,
+                    lWristX: cur.lArmVis ? (cur.lWrX / sc) : 0, lWristY: cur.lArmVis ? (cur.lWrY / sc) : 0,
+                    rWristX: cur.rArmVis ? (cur.rWrX / sc) : 0, rWristY: cur.rArmVis ? (cur.rWrY / sc) : 0,
+                    lKneeY: cur.lLegVis ? (cur.lKneeY / sc) : 0, rKneeY: cur.rLegVis ? (cur.rKneeY / sc) : 0,
+                    lArmVis: cur.lArmVis, rArmVis: cur.rArmVis, lLegVis: cur.lLegVis, rLegVis: cur.rLegVis
+                };
+
+                return {
+                    deltas: {
+                        head: Number(head.toFixed(4)),
+                        torso: Number(torso.toFixed(4)),
+                        arms: Number(arms.toFixed(4)),
+                        legs: Number(legs.toFixed(4)),
+                        body: Number(body.toFixed(4))
+                    },
+                    poseAnchor,
+                    stepCadence: Number(stepCadence.toFixed(3)),
+                    baselineNoise: Number((tr.baselineNoise || 0.014).toFixed(4))
+                };
+            }
+
             function processPosesFrame(poses, quality, nowMs, detectEndPerfMs) {
                 motionState.detectedBodies = poses.length;
                 const tracks = motionState.tracks;
-                const usedDet = new Set();
+                const isBatatinha = motionState.gameId === 'batatinha_frita';
+                const isMulti = motionState.targetPlayers > 1;
+                const minReadyConf = isMulti ? 0.38 : 0.46;
                 let maxLandmarks = 0;
                 let frameMode = poses.length > 0 ? 'UPPER_BODY' : 'NONE';
 
@@ -2784,20 +3049,21 @@
                 motionState.availableLandmarks = maxLandmarks;
                 motionState.framingMode = frameMode;
 
-                tracks.forEach(tr => {
-                    let bestIdx = -1, bestDist = 0.34;
-                    poses.forEach((p, idx) => {
-                        if (usedDet.has(idx)) return;
-                        const dist = Math.abs(p.centerX - tr.smoothX);
-                        if (dist < bestDist) { bestDist = dist; bestIdx = idx; }
-                    });
+                // Atribuição Bipartida Ótima Global (zero troca de IDs entre 2-3 jogadores!)
+                const assigned = assignPosesToTracksOptimal(tracks, poses);
+                const telemetryBatch = [];
+
+                tracks.forEach((tr, ti) => {
+                    const bestIdx = assigned[ti];
 
                     if (bestIdx !== -1) {
-                        usedDet.add(bestIdx);
                         const d = poses[bestIdx];
+                        const dtSec = Math.max(0.012, Math.min(0.12, (nowMs - (tr.lastEvalMs || (nowMs - 33))) / 1000));
                         tr.missed = 0;
+                        tr.seenStreak = (tr.seenStreak || 0) + 1;
                         tr.detected = true;
                         tr.wasDetected = true;
+                        tr.hasLockedOnce = true;
                         tr.confidence = d.confidence;
                         tr.availableLandmarks = d.availableLandmarks;
                         tr.framing = d.framing;
@@ -2806,8 +3072,37 @@
                         tr.tooClose = d.tooClose;
                         tr.edgeClipped = d.edgeClipped;
 
-                        if (tr.calStep === 0) {
-                            // Etapa 1 individual: captura referência corporal adaptativa ao espaço disponível
+                        if (isBatatinha) {
+                            // Modo Batatinha Frita: suaviza posição da faixa + calcula telemetria 5-zonas One-Euro!
+                            tr.smoothX = tr.smoothX * 0.72 + d.centerX * 0.28;
+                            tr.smoothShoulderY = tr.smoothShoulderY * 0.72 + d.shoulderY * 0.28;
+                            tr.torsoHeight = tr.torsoHeight * 0.85 + d.torsoH * 0.15;
+                            tr.shoulderWidth = tr.shoulderWidth * 0.85 + d.shoulderW * 0.15;
+                            tr.lastEvalMs = nowMs;
+
+                            const tel = computeTrackBodyTelemetry(tr, d, dtSec);
+                            if (tr.calStep === 0 && tel) {
+                                // Aprende o piso real de ruído da câmera de CADA jogador enquanto está parado!
+                                const sampleNoise = Math.max(tel.deltas.head, tel.deltas.torso, tel.deltas.arms * 0.85, tel.deltas.body);
+                                if (sampleNoise < 0.08) {
+                                    tr.noiseSamples.push(sampleNoise);
+                                    if (tr.noiseSamples.length > 24) tr.noiseSamples.shift();
+                                }
+                            } else if (motionState.phase === 'PLAYING' && tr.calibrated && tel) {
+                                telemetryBatch.push({
+                                    type: 'MOTION_BODY_TELEMETRY',
+                                    playerId: tr.id,
+                                    confidence: Number(tr.confidence.toFixed(2)),
+                                    timestamp: Date.now(),
+                                    deltas: tel.deltas,
+                                    poseAnchor: tel.poseAnchor,
+                                    stepCadence: tel.stepCadence,
+                                    baselineNoise: tel.baselineNoise,
+                                    captureToPoseMs: motionState.captureToPoseMs
+                                });
+                            }
+                        } else if (tr.calStep === 0) {
+                            // Fuga Extrema Etapa 1 (preservada 100%)
                             tr.smoothX = tr.smoothX * 0.65 + d.centerX * 0.35;
                             tr.smoothHipY = tr.smoothHipY * 0.65 + d.hipY * 0.35;
                             tr.smoothShoulderY = tr.smoothShoulderY * 0.65 + d.shoulderY * 0.35;
@@ -2849,7 +3144,6 @@
                                     motionState.poseToSendMs = Number(Math.max(0.1, sendPerf - (detectEndPerfMs || sendPerf)).toFixed(1));
                                     const sentTs = Date.now();
                                     if (mv === 'JUMP' && tr.id === 1) motionState.jumpDiag.sentAt = sentTs;
-                                    // Durante o gameplay usa mapeamento direto de faixa (Esq/Meio/Dir) para voltar ao centro instantaneamente!
                                     const wireMove = mv === 'LEFT' ? 'LANE_LEFT' : (mv === 'RIGHT' ? 'LANE_RIGHT' : mv);
                                     sendMotionMsg({
                                         type: 'MOTION_EVENT',
@@ -2868,18 +3162,23 @@
                                 }
                             });
                         }
-                        tr.ready = tr.calibrated && d.confidence >= 0.50 && !d.edgeClipped && !d.tooClose;
+                        tr.ready = tr.calibrated && d.confidence >= minReadyConf && !d.edgeClipped && !d.tooClose;
                     } else {
+                        // Histerese anti-flicker: segura até 18 frames (~600ms) sem desconectar/piscar o jogador!
                         tr.missed++;
-                        if (tr.missed > 6) {
+                        // Limpa prevBodyPose durante perda momentânea para que ao retornar nunca dispare pico falso!
+                        if (tr.missed === 2) tr.prevBodyPose = null;
+                        if (tr.missed > 18) {
                             if (tr.wasDetected) {
                                 motionState.trackingLossCount++;
                                 tr.wasDetected = false;
                             }
                             tr.detected = false;
                             tr.ready = false;
+                            tr.seenStreak = 0;
                             tr.confidence = 0;
                             tr.landmarks = null;
+                            tr.prevBodyPose = null;
                             tr.jumpState = 'NEUTRAL';
                             tr.duckState = 'NEUTRAL';
                             tr.laneConfirmFrames = 0;
@@ -2887,10 +3186,26 @@
                     }
                 });
 
+                // Envio ultra-rápido da telemetria 5-zonas (25 Hz em Luz Verde, imediato ~30 Hz em Luz Vermelha!)
+                if (isBatatinha && telemetryBatch.length > 0) {
+                    const minInterval = motionState.lightArmed ? 28 : 42;
+                    if (nowMs - motionState.lastTelemetrySentAt >= minInterval) {
+                        motionState.lastTelemetrySentAt = nowMs;
+                        const sendPerf = (typeof performance !== 'undefined' && performance.now) ? performance.now() : nowMs;
+                        motionState.poseToSendMs = Number(Math.max(0.1, sendPerf - (detectEndPerfMs || sendPerf)).toFixed(1));
+                        for (let i = 0; i < telemetryBatch.length; i++) {
+                            telemetryBatch[i].poseToSendMs = motionState.poseToSendMs;
+                            sendMotionMsg(telemetryBatch[i], 0);
+                        }
+                    }
+                }
+
+                // Espaçamento mínimo adaptativo (0.09 para 3 jogadores lado a lado, sem falso alerta!)
+                const minPairSep = motionState.targetPlayers >= 3 ? 0.09 : 0.12;
                 let tooClosePair = false;
                 for (let i = 0; i < tracks.length; i++) {
                     for (let j = i + 1; j < tracks.length; j++) {
-                        if (tracks[i].detected && tracks[j].detected && Math.abs(tracks[i].smoothX - tracks[j].smoothX) < 0.16) {
+                        if (tracks[i].detected && tracks[j].detected && Math.abs(tracks[i].smoothX - tracks[j].smoothX) < minPairSep) {
                             tooClosePair = true;
                         }
                     }
@@ -2899,10 +3214,23 @@
                 // Avança Etapa 1 (posição neutra) individualmente para cada jogador enquadrado
                 tracks.forEach(tr => {
                     if (tr.calStep === 0) {
-                        if (tr.detected && !tooClosePair && !tr.tooClose && !tr.edgeClipped && quality.brightness >= 38 && tr.confidence >= 0.50) {
+                        if (tr.detected && !tooClosePair && !tr.tooClose && !tr.edgeClipped && quality.brightness >= 32 && tr.confidence >= minReadyConf) {
                             tr.calStandFrames++;
-                            if (tr.calStandFrames >= 15) {
-                                tr.calStep = 1;
+                            const neededFrames = isBatatinha ? 20 : 15;
+                            if (tr.calStandFrames >= neededFrames) {
+                                if (isBatatinha) {
+                                    // Calcula percentil 90 do ruído basal parado do jogador!
+                                    if (tr.noiseSamples.length >= 6) {
+                                        const sorted = tr.noiseSamples.slice().sort((a, b) => a - b);
+                                        const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.90))];
+                                        tr.baselineNoise = clampVal(p90 * 1.45, 0.010, 0.030);
+                                    }
+                                    tr.calStep = 5;
+                                    tr.calibrated = true;
+                                    tr.ready = true;
+                                } else {
+                                    tr.calStep = 1;
+                                }
                                 updateCalBarUI();
                             }
                         } else {
@@ -2916,7 +3244,7 @@
                 motionState.avgConfidence = avgConf;
                 const anyTooClose = tracks.some(t => t.detected && t.tooClose);
                 const anyClipped = tracks.some(t => t.detected && t.edgeClipped);
-                const allReady = tracks.every(t => t.calibrated && t.detected && t.ready) && !tooClosePair && avgConf >= 0.50;
+                const allReady = tracks.every(t => t.calibrated && t.detected && t.ready) && !tooClosePair && avgConf >= minReadyConf;
 
                 let guidance = motionState.autoStartAcked
                     ? '✅ Calibração aprovada! O jogo está começando na TV...'
@@ -2941,12 +3269,18 @@
                 } else if (anyClipped) {
                     guidance = 'Centralize-se para não cortar a cabeça ou os ombros nas bordas.';
                 } else if (!allTracksCalibrated()) {
-                    if (tracks.length === 1) {
+                    if (isBatatinha) {
+                        const pcts = tracks.map(t => `J${t.id}: ${t.calibrated ? '✓' : Math.min(99, Math.round((t.calStandFrames / 20) * 100)) + '%'}`).join(' • ');
+                        guidance = `Fiquem parados 1s para calibrar ruído da câmera (${pcts})`;
+                    } else if (tracks.length === 1) {
                         const s = tracks[0].calStep;
                         guidance = `Etapa ${s + 1}/5: ${CAL_STEP_PROMPTS[s]}`;
                     } else {
                         guidance = tracks.map(t => `J${t.id}: ${CAL_STEP_PROMPTS[t.calStep]}`).join(' • ');
                     }
+                } else if (isBatatinha && motionState.phase === 'PLAYING') {
+                    const isRed = motionState.lightPhase === 'RED_LIGHT_ARMED' || motionState.lightPhase === 'TURNING_TO_RED' || motionState.lightPhase === 'RED_LIGHT_GRACE';
+                    guidance = isRed ? '🔴 ESTÁTUA! NÃO SE MEXA!' : '🟢 LUZ VERDE! MOVA O CORPO PARA AVANÇAR!';
                 }
 
                 const gEl = document.getElementById('mot-guidance');
@@ -2993,6 +3327,7 @@
                             ready: t.ready,
                             calibrated: t.calibrated,
                             calStep: t.calStep,
+                            progress: isBatatinha ? Math.min(1, t.calStandFrames / 20) : Math.min(1, t.calStep / 5),
                             framing: t.framing
                         })),
                         ts: Date.now()
@@ -3077,8 +3412,8 @@
                     const stream = await navigator.mediaDevices.getUserMedia({
                         video: {
                             facingMode: motionState.facingMode,
-                            width: { ideal: 256, max: 320 },
-                            height: { ideal: 192, max: 240 },
+                            width: { ideal: 640, max: 640 },
+                            height: { ideal: 480, max: 480 },
                             frameRate: { ideal: 30 }
                         },
                         audio: false
@@ -3338,10 +3673,23 @@
                     }
                     return;
                 }
+                if (msg.type === 'MOTION_LIGHT_STATE') {
+                    motionState.lightPhase = msg.phase || 'GREEN_LIGHT';
+                    motionState.lightArmed = !!msg.armed;
+                    if (msg.armed) {
+                        // Ao armar Luz Vermelha, zera o delta anterior para que inércia da Luz Verde nunca elimine!
+                        motionState.tracks.forEach(tr => { tr.prevBodyPose = null; });
+                    }
+                    return;
+                }
                 if (msg.type === 'MOTION_CONFIG') {
                     openMotionOverlay();
-                    if (msg.targetPlayers && msg.targetPlayers !== motionState.targetPlayers) {
-                        resetMotionTracks(msg.targetPlayers);
+                    const nextGame = msg.game === 'batatinha_frita' ? 'batatinha_frita' : 'fuga_extrema';
+                    const gameChanged = nextGame !== motionState.gameId;
+                    motionState.gameId = nextGame;
+                    syncMotionGameHeaderUI();
+                    if (gameChanged || (msg.targetPlayers && msg.targetPlayers !== motionState.targetPlayers)) {
+                        resetMotionTracks(msg.targetPlayers || motionState.targetPlayers);
                     } else {
                         syncLandmarkerNumPoses();
                     }
